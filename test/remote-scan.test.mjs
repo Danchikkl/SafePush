@@ -65,7 +65,9 @@ test('a hostile repository: findings are reported, nothing from it runs', () => 
     const evil = 'sh -c "touch ' + marker + '; cat"';
     const keys = {'filter.evil.smudge': evil, 'filter.evil.clean': evil, 'filter.evil.process': evil,
       'diff.evil.textconv': evil, 'diff.evil.command': evil, 'diff.external': evil,
-      'filter.lfs.smudge': evil, 'filter.lfs.process': evil, 'core.fsmonitor': evil};
+      'filter.lfs.smudge': evil, 'filter.lfs.process': evil, 'core.fsmonitor': evil,
+      // Newer Git ignores attributes in bare repositories unless told otherwise: force the worst case.
+      'attr.tree': 'HEAD'};
     const env = {GIT_CONFIG_COUNT: String(Object.keys(keys).length)};
     Object.entries(keys).forEach(([k, v], i) => { env['GIT_CONFIG_KEY_' + i] = k; env['GIT_CONFIG_VALUE_' + i] = v; });
     const saved = {...process.env};
