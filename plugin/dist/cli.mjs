@@ -6,12 +6,14 @@ import { envIgnoreMissing, redactKnownSecrets } from './rules.mjs';
 import { scan } from './scanner.mjs';
 import { routeClaudeHook } from './hook-router.mjs';
 import { toSarif } from './sarif.mjs';
+import { DEFAULT_HISTORY, MAX_HISTORY, disclosureDraft, isRemoteSpec, parseRepoSpec, scanRemote } from './remote-scan.mjs';
 const VERSION = '0.1.0';
 const USAGE = [
     'SafePush v' + VERSION + ' — security guardrails for AI-built apps',
     '',
     'Usage:',
     '  safepush scan [path] [--staged] [--strict] [--json]',
+    '  safepush scan github:owner/repo [--history=N] [--json | --disclosure]',
     '  safepush init [path] [--hook]',
     '  safepush explain <rule-id>',
     '  safepush hook claude        (reads a Claude Code PreToolUse event on stdin)',
@@ -28,6 +30,13 @@ const USAGE = [
     '  --strict   Exit 1 for medium findings too',
     '  --json     Structured report without secret values',
     '  --hook     With init: install a hook without replacing one',
+    '',
+    'GitHub repositories (the only command that uses the network):',
+    '  github:owner/repo or https://github.com/owner/repo is cloned read-only to a',
+    '  temporary folder; nothing from it is checked out or run. Current code and the',
+    '  last ' + DEFAULT_HISTORY + ' commits are scanned. The repository\'s own suppressions are ignored.',
+    '  --history=N   Commits of history to scan (0-' + MAX_HISTORY + ')',
+    '  --disclosure  Print a private report draft for the owner (no secret values)',
 ].join('\n');
 const explain = {
     KNOWN_SECRET: 'Possible exposed token. Never test someone else\'s credentials. If yours: revoke/rotate it, replace usages, and inspect Git history. Deleting one line is not enough.',
@@ -145,6 +154,61 @@ function runClaudeHook() {
         process.stdout.write(out + '\n');
     return 0;
 }
+function summarizeRemote(r) {
+    console.log('SafePush v' + VERSION + '  ·  github.com/' + r.repo.owner + '/' + r.repo.repo + ' @ ' + r.repo.head.slice(0, 7) +
+        '  ·  ' + r.filesScanned + ' file(s), ' + r.commitsScanned + ' commit(s) scanned' + (r.historyComplete ? ' (full history)' : ''));
+    if (r.skipped)
+        console.log('Skipped ' + r.skipped + ' oversized/binary file(s) or commit(s) (not scanned).');
+    if (!r.findings.length) {
+        console.log('No issues found by current rules. This is NOT a full security audit.');
+        return;
+    }
+    console.log(r.findings.length + ' finding(s):\n');
+    for (const f of r.findings) {
+        console.log('[' + f.severity.toUpperCase() + '] ' + f.rule + ' — ' + sanitize(f.file + (f.line ? ':' + f.line : '')) +
+            (f.inHead ? '' : '  (history only, commit ' + f.commit.slice(0, 7) + ')'));
+        console.log('  ' + f.title);
+        console.log('  ' + sanitize(f.url));
+        if (!f.inHead)
+            console.log('  Removed from the current code, but anyone can still read it in Git history.');
+        console.log('  Fix: ' + f.fix + '\n');
+    }
+    console.log('SafePush never prints matched credential values and never tests them. Do not use credentials you find.');
+}
+function runRemote(spec, flags) {
+    const ref = parseRepoSpec(spec);
+    if (!ref) {
+        console.error('Not a GitHub repository. Use github:owner/repo or https://github.com/owner/repo');
+        return 2;
+    }
+    if (flags.includes('--staged')) {
+        console.error('--staged applies to local repositories only.');
+        return 2;
+    }
+    const historyFlag = flags.find(f => f.startsWith('--history='));
+    const history = historyFlag ? Number(historyFlag.slice('--history='.length)) : DEFAULT_HISTORY;
+    if (!Number.isInteger(history) || history < 0 || history > MAX_HISTORY) {
+        console.error('--history must be 0-' + MAX_HISTORY + '.');
+        return 2;
+    }
+    const result = scanRemote(ref, history);
+    if (flags.includes('--disclosure')) {
+        const draft = disclosureDraft(result);
+        if (!draft.included) {
+            console.log('Nothing high-confidence to report, so no draft was written.' + (draft.omitted ? ' ' + draft.omitted + ' lower-confidence finding(s): run without --disclosure to review them.' : ''));
+            return 0;
+        }
+        console.log(draft.text.split('\n').map(sanitize).join('\n'));
+        console.error('\n' + draft.included + ' high-confidence finding(s) in the draft' + (draft.omitted ? ', ' + draft.omitted + ' lower-confidence finding(s) left out: check them yourself before mentioning them' : '') + '.');
+        console.error('Send it privately: the repository\'s Security tab > Report a vulnerability, or the contact in its SECURITY.md. Never in a public issue.');
+        return draft.included ? 1 : 0;
+    }
+    if (flags.includes('--json'))
+        console.log(JSON.stringify({ ...result, findings: result.findings.map(f => ({ ...f, file: sanitize(f.file) })) }, null, 2));
+    else
+        summarizeRemote(result);
+    return result.findings.some(f => f.severity === 'high' || flags.includes('--strict')) ? 1 : 0;
+}
 function main(args) {
     const [command = '--help', ...rest] = args;
     if (command === '--help' || command === '-h' || command === 'help') {
@@ -175,8 +239,8 @@ function main(args) {
         console.error('Unknown command: ' + command + '\n\n' + USAGE);
         return 2;
     }
-    const knownFlags = new Set(command === 'scan' ? ['--staged', '--strict', '--json', '--sarif'] : ['--hook']);
-    const unknown = rest.filter(x => x.startsWith('--') && !knownFlags.has(x));
+    const knownFlags = new Set(command === 'scan' ? ['--staged', '--strict', '--json', '--sarif', '--disclosure'] : ['--hook']);
+    const unknown = rest.filter(x => x.startsWith('--') && !knownFlags.has(x) && !(command === 'scan' && x.startsWith('--history=')));
     if (unknown.length) {
         console.error('Unknown option: ' + unknown.join(', '));
         return 2;
@@ -184,6 +248,12 @@ function main(args) {
     const paths = rest.filter(x => !x.startsWith('--'));
     if (paths.length > 1) {
         console.error('Provide at most one path.');
+        return 2;
+    }
+    if (command === 'scan' && paths[0] && isRemoteSpec(paths[0]))
+        return runRemote(paths[0], rest);
+    if (rest.includes('--disclosure') || rest.some(x => x.startsWith('--history='))) {
+        console.error('--history and --disclosure apply to GitHub repositories only.');
         return 2;
     }
     const root = resolve(paths[0] ?? process.cwd());

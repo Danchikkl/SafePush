@@ -1,0 +1,41 @@
+# Scanning a GitHub repository
+
+```bash
+safepush scan github:owner/repo
+safepush scan https://github.com/owner/repo --history=500
+safepush scan github:owner/repo --disclosure > report.md
+```
+
+SafePush clones the repository to a temporary folder, scans the current code and the lines added by the last 200 commits (`--history=N`, 0 to 2000), prints what it found with a link to each file and commit, and deletes the clone. Secrets that were "deleted" in a later commit are reported too: they are still readable in Git history.
+
+This is the only SafePush command that uses the network: one `git clone` over HTTPS from github.com. Like every other command, it never prints, uses or tests the values it finds.
+
+## Nothing from the repository runs
+
+Treat every repository you scan as potentially malicious. SafePush:
+
+- makes a **bare clone**: no working tree, so no file from the repository is ever written to disk as a file (no checkout, no symlinks, no executables, no submodules, no Git LFS downloads);
+- reads content straight from Git objects (`git cat-file`, `git show`) with **textconv, external diff, filters and fsmonitor disabled**, so no command named in the repository's `.gitattributes` or in your own Git config can run;
+- points `core.hooksPath` at an empty folder and allows **HTTPS only**;
+- accepts only `github:owner/repo` or `https://github.com/owner/repo`, validated, so a repository name can never become a local path, a transport such as `ext::` or a command-line option;
+- **ignores the repository's own `.safepush.json` and `safepush-ignore` comments**, so a repository cannot hide its own findings;
+- deletes the clone when the scan ends, also on errors.
+
+The test suite builds a hostile repository (attributes asking for filters and textconv, an LFS pointer, a symlink to `/etc/passwd`, a submodule, a hook file) with matching commands configured in Git, checks that the same setup does run a command under a plain `git show`, and then checks that a SafePush scan runs none of them.
+
+## Reporting what you find to the owner
+
+`--disclosure` prints a draft message for the repository owner with the high-confidence findings only (known credential formats, encoded credentials, credentials in agent configs, committed `.env` files): file, line, commit, link and the steps to fix it. It contains **no secret values**. Lower-confidence findings are left out; check them yourself before mentioning them.
+
+Please send it the right way:
+
+- **Privately**: the repository's **Security tab > Report a vulnerability** if it is enabled, or the contact in its `SECURITY.md`. **Never in a public issue or comment**: that tells everyone where the key is.
+- **One repository at a time, by hand**, after checking the findings yourself. GitHub's Acceptable Use Policies forbid using information from GitHub, scraped or from the API, for spam or unsolicited bulk messages. SafePush has no batch mode on purpose.
+- **Never use or test a credential you find**, not even to check whether it works.
+
+## Limits
+
+- Pattern matching only: unknown formats are missed and heuristics can be wrong.
+- Files over 1 MB, binary files, `node_modules`, build folders and lock files are skipped. Repositories over 1 GB or 20,000 files are refused.
+- Only the default branch is scanned. History older than `--history` commits is not.
+- Not available through the MCP server: an agent cannot start network scans on its own.
