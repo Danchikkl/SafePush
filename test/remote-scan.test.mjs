@@ -62,7 +62,8 @@ test('a hostile repository: findings are reported, nothing from it runs', () => 
 
     // The user's own Git config defines every driver the attributes ask for. If SafePush let
     // Git run any of them, the marker file would appear.
-    const evil = 'sh -c "touch ' + marker + '; cat"';
+    // Forward slashes: Git for Windows runs these through sh, where backslashes are escapes.
+    const evil = 'sh -c "touch ' + marker.replaceAll('\\', '/') + '; cat"';
     const keys = {'filter.evil.smudge': evil, 'filter.evil.clean': evil, 'filter.evil.process': evil,
       'diff.evil.textconv': evil, 'diff.evil.command': evil, 'diff.external': evil,
       'filter.lfs.smudge': evil, 'filter.lfs.process': evil, 'core.fsmonitor': evil,
