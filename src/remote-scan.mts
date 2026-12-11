@@ -110,7 +110,7 @@ function dirBytes(dir: string): number {
 const isBinary = (b: Buffer) => b.subarray(0, 8192).includes(0);
 export const isLikelyExample = (path: string) =>
   /(?:^|\/)(?:tests?|__tests__|spec|specs|e2e|fixtures?|__fixtures__|mocks?|__mocks__|docs?|documentation|examples?|samples?|demos?|guides?)\//i.test(path) ||
-  /\.(?:md|mdx|rst|adoc|txt)$/i.test(path) || /(?:^|\/)(?:README|demo|example|sample)[^/]*$/i.test(path) || /\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(path);
+  /\.(?:md|mdx|rst|adoc|txt)$/i.test(path) || /(?:^|\/)README[^/]*$/i.test(path) || /(?:^|\/)[^/]*(?:demo|example|sample)[^/]*$/i.test(path) || /\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(path);
 const scannable = (path: string) => !skipExtensions.test(path) && !skipDirectories.test(path);
 
 /** Reads blobs by id from `git cat-file --batch` (raw objects: no filters, no textconv). */
