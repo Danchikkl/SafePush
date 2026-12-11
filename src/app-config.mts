@@ -72,6 +72,10 @@ export function scanSupabaseSql(files: { path: string; text: string }[], exposed
   type Table = { path: string; line: number; enabled: boolean; disabledAt?: { path: string; line: number } };
   const tables = new Map<string, Table>();
   const revoked = new Set<string>();
+  const revokedFunctions = new Set<string>();
+  const views: { key: string; path: string; line: number; invoker: boolean; sources: string[] }[] = [];
+  const invokerViews = new Set<string>();
+  const functions: { key: string; path: string; line: number; writes: boolean; checksAuth: boolean; searchPath: boolean }[] = [];
   const findings: Finding[] = [];
   // Test, fixture and example SQL is not the app's schema.
   const sqlFiles = files.filter(f => /\.sql$/i.test(f.path) && !/(?:^|\/)(?:tests?|__tests__|spec|specs|fixtures?|examples?|samples?|docs?)\//i.test(f.path))
@@ -122,6 +126,48 @@ export function scanSupabaseSql(files: { path: string; text: string }[], exposed
     for (const m of sql.matchAll(revoke)) {
       if (/\b(?:anon|public)\b/i.test(m[2])) for (const name of m[1].split(/\s*,\s*/)) revoked.add(tableKey(name));
     }
+    // Functions: SECURITY DEFINER runs as the owner and ignores RLS. In an exposed schema every
+    // function is callable through /rest/v1/rpc unless EXECUTE is revoked from anon/public.
+    const fn = new RegExp(String.raw`\bcreate\s+(?:or\s+replace\s+)?function\s+(${QNAME})\s*\(`, 'gi');
+    for (const m of sql.matchAll(fn)) {
+      const key = tableKey(m[1]);
+      if (!exposed.has(key.split('.')[0])) continue;
+      const after = sql.slice(m.index ?? 0);
+      const tag = /\bas\s+(\$[A-Za-z_]*\$)/i.exec(after);
+      const bodyStart = tag ? (tag.index + tag[0].length) : -1;
+      const bodyEnd = tag ? after.indexOf(tag[1], bodyStart) : -1;
+      const tail = bodyEnd >= 0 ? after.slice(bodyEnd + (tag?.[1].length ?? 0)).split(';')[0] : '';
+      const head = tag ? after.slice(0, tag.index) : after.split(';')[0];
+      const attrs = head + ' ' + tail;
+      if (!/\bsecurity\s+definer\b/i.test(attrs)) continue;
+      if (/\breturns\s+(?:event_)?trigger\b/i.test(head)) continue; // trigger functions cannot be called via RPC
+      const body = bodyEnd >= 0 ? after.slice(bodyStart, bodyEnd) : '';
+      functions.push({ key, path, line: lineAt(text, m.index ?? 0),
+        writes: /\b(?:insert\s+into|update\s+[\w."]+\s+set|delete\s+from|truncate)\b/i.test(body),
+        checksAuth: /\bauth\.(?:uid|role|jwt)\s*\(|\bcurrent_user\b|\bsession_user\b|\bis_admin\s*\(/i.test(body),
+        searchPath: /\bset\s+search_path\b/i.test(attrs) });
+    }
+    for (const m of sql.matchAll(new RegExp(String.raw`\brevoke\s+(?:all|execute)[\s\S]*?\bon\s+function\s+(${QNAME})[^;]*?\bfrom\s+([^;]*)`, 'gi'))) {
+      if (/\b(?:anon|public)\b/i.test(m[2])) revokedFunctions.add(tableKey(m[1]));
+    }
+    // Views run with the owner's rights unless security_invoker is on, so they skip RLS.
+    const view = new RegExp(String.raw`\bcreate\s+(?:or\s+replace\s+)?view\s+(${QNAME})(?![\w$"]|\s*\.)([^;]*?)\bas\b([^;]*)`, 'gi');
+    for (const m of sql.matchAll(view)) {
+      const key = tableKey(m[1]);
+      if (!exposed.has(key.split('.')[0])) continue;
+      views.push({ key, path, line: lineAt(text, m.index ?? 0),
+        invoker: /security_invoker\s*=\s*(?:true|on|'?1'?)/i.test(m[2]),
+        sources: [...m[3].matchAll(new RegExp(String.raw`\b(?:from|join)\s+(${QNAME})`, 'gi'))].map(x => tableKey(x[1])) });
+    }
+    for (const m of sql.matchAll(new RegExp(String.raw`\balter\s+view\s+(${QNAME})\s+set\s*\(\s*security_invoker\s*=\s*(?:true|on)`, 'gi'))) invokerViews.add(tableKey(m[1]));
+    // Policies that trust user_metadata: users can set it themselves with supabase.auth.updateUser().
+    for (const m of sql.matchAll(new RegExp(String.raw`\bcreate\s+policy\s+("[^"]*"|\S+)\s+on\s+(${QNAME})([^;]*?(?:user_metadata|raw_user_meta_data)[^;]*);`, 'gi'))) {
+      findings.push(finding('SUPABASE_POLICY_USER_METADATA', 'high', path, lineAt(text, m.index ?? 0),
+        'Policy ' + m[1] + ' on ' + tableKey(m[2]) + ' trusts user_metadata',
+        'Every signed-in user can change their own user_metadata from the browser (supabase.auth.updateUser). A policy that checks it, for example for an "admin" role, lets anyone give themselves that access.',
+        'Use app_metadata (only the server can set it) or a roles table that users cannot write to.'));
+    }
+
     // Write policies that allow every row to anyone who can reach the API.
     const policy = new RegExp(String.raw`\bcreate\s+policy\s+("[^"]*"|\S+)\s+on\s+(${QNAME})([^;]*);`, 'gi');
     for (const m of sql.matchAll(policy)) {
@@ -161,6 +207,22 @@ export function scanSupabaseSql(files: { path: string; text: string }[], exposed
     }
   }
 
+  for (const f of functions) {
+    if (revokedFunctions.has(f.key)) continue;
+    const high = f.writes && !f.checksAuth;
+    findings.push(finding('SUPABASE_DEFINER_EXPOSED', high ? 'high' : 'medium', f.path, f.line,
+      'SECURITY DEFINER function ' + f.key + ' can be called by anyone' + (high ? ' and changes data without checking who calls it' : ''),
+      'It runs with the owner\'s rights, so Row Level Security does not apply, and in an exposed schema anyone with the anon key can call it through /rest/v1/rpc.' + (f.searchPath ? '' : ' It also has no fixed search_path.'),
+      'Revoke it from the public: revoke execute on function ' + f.key + ' from public, anon; or check auth.uid() inside, or move it to a non-exposed schema. Add set search_path = \'\' to the function.'));
+  }
+  for (const v of views) {
+    if (v.invoker || invokerViews.has(v.key) || revoked.has(v.key)) continue;
+    const protectedSources = v.sources.filter(src => tables.get(src)?.enabled);
+    findings.push(finding('SUPABASE_VIEW_BYPASSES_RLS', protectedSources.length ? 'high' : 'medium', v.path, v.line,
+      'View ' + v.key + ' bypasses Row Level Security' + (protectedSources.length ? ' of ' + protectedSources.slice(0, 2).join(', ') : ''),
+      'Views run with their owner\'s rights unless security_invoker is on, so anyone who can read the view through the API sees rows that RLS would hide.',
+      'Create it with (security_invoker = true), or: alter view ' + v.key + ' set (security_invoker = true);'));
+  }
   for (const [key, t] of tables) {
     if (t.enabled || revoked.has(key)) continue;
     const where = t.disabledAt ?? t;
