@@ -1,242 +1,157 @@
 # 🛡️ SafePush
 
-**Your AI built the app. SafePush checks the secrets before you share it.**
+**Stops your AI coding agent from making your app less secure, before the change lands.**
 
-A free, local-first CLI that helps builders spot exposed credentials, unsafe browser environment variables, and common `.env` mistakes. Designed for Next.js, Vite, and people who build with AI coding assistants. No account, API key, AI subscription, or telemetry.
+Most security tools scan your app *after* the damage. SafePush sits inside Claude Code and checks each edit and commit the agent makes. It asks first when an edit would open your database to everyone, remove a check or hardcode a key.
 
-> **Status:** v0.1 experimental. A clean scan does **not** mean an app is secure.
-
-![SafePush blocking a hardcoded key, a .env read and a --no-verify commit from a coding agent, then scanning a project](docs/assets/safepush-demo.gif)
-
-<sub>Hook decisions and scan output in this recording are real SafePush output on a temporary project with synthetic keys. Agent actions are shown as the events Claude Code sends to the hook. Regenerate with `scripts/render-demo-gif.py`.</sub>
-
-## Install
-
-### Claude Code plugin (hook + MCP tool)
-
-Inside Claude Code (v2.1.275 or later):
+[![SafePush catching a coding agent's risky edits in Claude Code](docs/assets/safepush-demo.gif)](docs/assets/safepush-demo.gif)
 
 ```text
 /plugin install safepush --marketplace Danchikkl/safepush
 ```
 
-On older versions, add the marketplace first:
+Free and local. No account, no API key, no telemetry, no network requests.
+
+---
+
+## Why this matters: what we found
+
+We replayed the Git history of **39 public Supabase apps** (December 2026, last 300 commits each) through SafePush:
+
+- **16 of 39** had commits that made security weaker.
+- **43** such commits in total. **14** were signed by an AI coding agent.
+- The most common: a database policy that lets **anyone, even without signing in, change every row** (23 times).
+- Also found: Edge Function auth turned off (`verify_jwt = false`), TLS certificate checks disabled, Row Level Security removed, views that bypass RLS, and tests skipped instead of fixed.
+
+The SafePush hook would have stopped to ask about each of those changes.
+
+<sub>Every finding comes from the repository's code and migrations, not from the live database. Several were checked by hand. Affected projects were not named; owners can be told privately.</sub>
+
+## What it stops
+
+| When the agent tries to… | SafePush |
+|---|---|
+| Write a real API key, token or private key into code | **blocks** |
+| Add a policy like `using (true)` for anon, or remove `enable row level security` | **asks you** |
+| Turn off a webhook signature check, JWT check, TLS check or rate limiting | **asks you** |
+| Change `it(...)` to `it.skip(...)` to make tests "pass" | **asks you** |
+| Read `.env` or print secrets in the terminal | **asks you** |
+| `git commit --no-verify`, or commit a staged high-severity finding | **blocks** |
+
+## Check any project in one line
+
+```bash
+# Your project
+npx -y @danchikkl/safepush scan .
+
+# Changes on your branch that made security weaker (also works in CI)
+npx -y @danchikkl/safepush scan --diff=main
+
+# A public GitHub repo: current code + commits that weakened it
+npx -y @danchikkl/safepush scan github:owner/repo --regressions
+```
+
+Remote scans only read Git objects. **Nothing from the repository is checked out or run.**
+
+<sub>Until the npm package is published, run from source: `git clone https://github.com/Danchikkl/SafePush && cd SafePush && npm ci --ignore-scripts && npm run build && node dist/cli.mjs scan .` (Node.js 22+).</sub>
+
+**If SafePush caught something for you, a ⭐ helps other builders find it.**
+
+---
+
+## What it checks
+
+- **Secrets:** known token formats (GitHub, OpenAI, Anthropic, Stripe, Slack, AWS, private keys), suspicious `apiKey = "…"` assignments, secrets in `NEXT_PUBLIC_` / `VITE_` / `REACT_APP_` variables, `.env` files that would be committed. Values are never printed.
+- **Supabase:** tables without RLS, policies open to everyone (including the classic "Service role can manage …" policy that actually applies to everyone), `SECURITY DEFINER` functions anyone can call, views that bypass RLS, policies trusting `user_metadata`.
+- **Other app settings:** open Firebase rules, Stripe webhooks without signature checks, disabled TLS verification, CORS `*` with credentials, secrets written to logs.
+- **Regressions:** edits and commits that remove a protection or skip a test.
+
+Details: [App checks](docs/app-checks.md) · [Scanning GitHub repos](docs/remote-scan.md) · [Claude Code hooks](docs/claude-code-hooks.md)
+
+## Other ways to run it
+
+<details>
+<summary><b>Claude Code plugin on older versions</b></summary>
 
 ```text
 /plugin marketplace add Danchikkl/SafePush
 /plugin install safepush@safepush
 ```
 
-This enables the [Claude Code hook](docs/claude-code-hooks.md) on `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `Read`, `Grep` and `Bash`, and adds the read-only `safepush_scan` [MCP tool](docs/mcp.md). The plugin runs the compiled files committed in [`plugin/`](plugin/) with your local Node.js 22+; it needs no npm install and makes no network requests. Review that folder before installing, and remove the plugin with `/plugin uninstall safepush`.
+The plugin enables the hook on `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `Read`, `Grep` and `Bash`, and adds a read-only `safepush_scan` MCP tool. It runs the compiled files committed in [`plugin/`](plugin/) with your local Node.js 22+. Review that folder before installing; remove with `/plugin uninstall safepush`.
+</details>
 
-### CLI with npx
-
-Once the package is published to npm as `@danchikkl/safepush`:
-
-```bash
-npx -y @danchikkl/safepush scan .
-npx -y @danchikkl/safepush scan . --staged
-```
-
-Until then, build from source as shown below.
-
-## Try SafePush in 60 seconds
-
-The built-in demo creates a temporary example project with **synthetic credentials only**, scans it, shows the findings, then shows a rescan after a simulated fix. It does **not** scan your private files.
-
-```bash
-git clone https://github.com/Danchikkl/SafePush.git
-cd SafePush
-npm ci --ignore-scripts
-npm run demo
-```
-
-> Requires Node.js 22+ and npm.
-
-## Scan your own project
-
-```bash
-npm run build
-
-# Run the scanner on a local project you own or are authorized to check
-node dist/cli.mjs scan /path/to/your-project
-
-# Or check the exact staged Git contents
-node dist/cli.mjs scan /path/to/your-project --staged
-```
-
-Want to help improve the next release? [Explore beginner-friendly issues](https://github.com/Danchikkl/SafePush/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22), read [CONTRIBUTING.md](CONTRIBUTING.md), or open an issue with an anonymized, **synthetic** reproduction. Never submit live keys.
-
-
-
-Example result (synthetic values; credentials never shown):
-
-```text
-SafePush v0.1.0  ·  workspace  ·  3 file(s) scanned
-Framework: Next.js
-3 finding(s):
-
-[HIGH] KNOWN_SECRET — src/config.ts:3
-  Possible GitHub access token
-  Why: A value resembling a credential is present in source code.
-  Fix: If real, revoke/rotate it at the provider...
-
-[HIGH] TRACKED_ENV_FILE — .env.production
-  Environment file may enter source control
-  ...
-
-[MEDIUM] CLIENT_EXPOSED_SECRET_NAME — src/client.tsx:2
-  Potentially sensitive browser-exposed environment variable
-  ...
-```
-
-These paths and results are illustrative; the exact number of findings varies by project.
-
-## App configuration checks
-
-Beyond secrets, SafePush flags the settings that most often leave data open in AI-built apps: Supabase tables without Row Level Security, policies that let anyone change every row (including the classic "Service role can manage …" policy that actually applies to everyone), open Firebase rules, Stripe webhooks without signature verification, disabled TLS verification and CORS `*` with credentials. As a Claude Code hook it also asks before an agent edit removes a protection or skips a test. See [App configuration checks](docs/app-checks.md).
-
-## Scan a repository on GitHub
-
-```bash
-safepush scan github:owner/repo
-```
-
-Clones read-only to a temporary folder, scans the current code and recent history (keys "deleted" in a later commit are still in Git history), then deletes the clone. **Nothing from the repository is checked out or run.** `--disclosure` prints a private report draft for the owner without secret values. See [Scanning a GitHub repository](docs/remote-scan.md), including how to report findings responsibly.
-
-**Did an agent already weaken it?** `--regressions` replays the history and lists commits that made security weaker (RLS removed, a policy that lets anyone change every row, `verify_jwt = false`, TLS checks off, tests skipped). Locally, `safepush scan --diff=main` does the same for your branch and fails CI if it finds any.
-
-## Use SafePush with AI coding agents (MCP)
-
-SafePush now has an **experimental local MCP server** that exposes one read-only tool, `safepush_scan`, to compatible agents such as Claude Code and Codex CLI. It uses the same scanner as the CLI; it does not upload source files, validate tokens, or modify your code. The agent can request a workspace or Git-index scan but cannot choose an arbitrary scan path.
-
-After building the source checkout, register the server with your agent using an absolute path:
+<details>
+<summary><b>MCP server for Claude Code, Codex and other agents</b></summary>
 
 ```bash
 node /ABSOLUTE/PATH/TO/SafePush/dist/mcp.mjs --root /ABSOLUTE/PATH/TO/YOUR/PROJECT
 ```
 
-This command is for MCP clients to launch; running it manually waits for protocol input. See **[Claude Code and Codex setup](docs/mcp.md)** for copyable client configuration, tests, and security boundaries.
+Exposes one read-only tool, `safepush_scan`. MCP makes the tool available but does not force the agent to call it; for automatic checks use the hook. See [MCP setup](docs/mcp.md).
+</details>
 
-**Important:** MCP makes the tool available, but does not guarantee an agent will call it. For an automatic pre-commit check, use the separate opt-in Git hook. A clean scan is not proof of security.
+<details>
+<summary><b>Manual Claude Code hook (without the plugin)</b></summary>
 
-### Claude Code hooks (experimental, opt-in)
+Add `safepush hook claude` as a `PreToolUse` hook in your own Claude Code settings. It is never enabled automatically. See [Claude Code hooks](docs/claude-code-hooks.md).
+</details>
 
-To check every write and commit **without relying on the agent to call a tool**, SafePush can run as a Claude Code `PreToolUse` hook: `safepush hook claude`. It blocks writing known credential formats into source files, asks before heuristic findings or committable `.env` files, blocks `git commit` with high-severity staged findings, and blocks `git commit --no-verify`. It is **not enabled automatically**; you add it to your own Claude Code settings. See **[Claude Code hooks](docs/claude-code-hooks.md)** for setup and limitations.
+<details>
+<summary><b>Git pre-commit hook and GitHub Action</b></summary>
 
-### Third-party MCP directory listing
+```bash
+safepush init .          # add .env patterns to .gitignore
+safepush init . --hook   # opt-in pre-commit hook; never overwrites an existing one
+```
 
-SafePush has been [listed in the M8ven MCP Trust Index](https://m8ven.ai/mcp/danchikkl/safepush), a third-party directory of MCP servers. **A directory listing alone does not mean SafePush is certified, endorsed, security-audited, or a verified publisher.** Refer to M8ven's listing for its current assessment and verification status.
+The experimental GitHub Action scans pull requests and fails on high-severity findings. See [GitHub Action](docs/github-action.md).
+</details>
 
-## Evidence-first triage (v0.2 preview)
+<details>
+<summary><b>CLI reference</b></summary>
 
-Every finding now includes `priority` (`urgent`, `high`, or `review`), a **fixed, secret-free** `evidence` description, and manual `verify` guidance. Priorities help decide what to investigate first, **not** whether credentials are genuine or exploitable. JSON fields are additive; exit codes and severities are unchanged. See [design notes and limitations](docs/evidence-first-v0.2.md).
-
-## Check pull requests with GitHub Actions
-
-SafePush also includes an **experimental read-only composite GitHub Action** to scan a checked-out repository in CI, including pull requests. It runs the same scanner as the CLI and fails on high-severity findings by default. See **[GitHub Action setup and limitations](docs/github-action.md)** for a sample workflow and security guidance. The action will be usable from `@main` after its PR is merged; pin a reviewed commit SHA for production use.
-
-## What works today
-
-| Feature | What it does |
+| Command | What it does |
 |---|---|
-| `scan .` | Scan Git-tracked and untracked, non-ignored local text files |
-| `scan --staged` | Scan **the Git index**, not potentially different working-tree contents |
-| Known token patterns | Detect a small set of GitHub, OpenAI-style, Anthropic, Stripe (secret and restricted), Slack, AWS access key ID and private-key-block formats; Google API keys as medium |
-| Generic credential heuristic | Flag some suspicious assignments (`OPENAI_API_KEY = "…"`, `apiKey: '…'`, JSON keys, passwords inside DB URLs), clearly labeled as uncertain |
-| Client-exposed environment variables | Warn about sensitive names beginning with `NEXT_PUBLIC_`, `VITE_`, and `REACT_APP_` |
-| Tracked `.env` detection | Warn if a non-template env file is tracked or staged |
-| `init` | Add common `.env` patterns to `.gitignore` without replacing unrelated rules |
-| `init --hook` | Opt-in pre-commit hook; never overwrite an existing one |
-| `scan --json` | Structured report with **no matched secret values or code snippets** |
-| Evidence-first triage | Deterministic priority, provenance and safe manual verification hints |
-| `explain <RULE>` | Actionable, human-readable recovery guidance |
-| `safepush-mcp` | Experimental read-only MCP stdio adapter for coding agents (build from source) |
-| `hook claude` | Experimental opt-in Claude Code `PreToolUse` hook adapter (not enabled automatically) |
+| `scan .` | Scan tracked and untracked, non-ignored files |
+| `scan --staged` | Scan exactly what is staged in Git |
+| `scan --diff=main` | List changes since `main` that weaken security |
+| `scan github:owner/repo` | Read-only scan of a public repo and its recent history |
+| `--regressions` | With a GitHub repo: commits that weakened security |
+| `--json`, `--sarif` | Machine-readable output without secret values |
+| `--strict` | Fail on medium findings too |
+| `explain <RULE>` | How to fix a finding |
+| `hook claude` | Claude Code hook adapter |
 
-**CLI exit codes:** `0` = no high findings; `1` = high findings (or any findings with `--strict`); `2` = CLI/scanning error. Medium warnings exit `0` by default.
+Exit codes: `0` no high findings, `1` high findings (or any with `--strict`, or any regression with `--diff`), `2` error.
+</details>
 
-## Installation for development
-
-Requires **Node.js 22+** and Git for the Git-aware modes.
+<details>
+<summary><b>Try the demo</b></summary>
 
 ```bash
-git clone https://github.com/Danchikkl/SafePush.git
-cd safepush
-npm install
-npm run check
-node dist/cli.mjs --help
+git clone https://github.com/Danchikkl/SafePush.git && cd SafePush
+npm ci --ignore-scripts
+npm run demo
 ```
 
-You can run `npm link` from this checkout to make `safepush` available globally for your own local experiments. The npm package name is `@danchikkl/safepush`. **Do not run `npx safepush`**: the unscoped name `safepush` is not this project.
+Creates a temporary project with synthetic keys only, scans it, then rescans after a simulated fix.
+</details>
 
-After changing `src/`, run `npm run check`. It also refreshes the compiled copy in `plugin/dist`, which CI requires to match `src/`.
+## Limitations
 
-### Use it in your own project
+- Pattern-based: it misses things and sometimes flags things that are fine. A clean scan does **not** mean an app is secure.
+- Supabase checks read migrations in the repository, not your live database. Confirm in Supabase Dashboard → Advisors.
+- Some flagged changes are intentional (for example `verify_jwt = false` for a webhook). SafePush asks; you decide.
+- It never validates keys. If a real key was pushed, revoke it even after deleting the line.
+- Keep GitHub secret scanning and push protection on. [Gitleaks](https://github.com/gitleaks/gitleaks) and [Secretlint](https://github.com/secretlint/secretlint) are good complements.
 
-```bash
-# With a linked or eventually installed CLI:
-safepush scan .
-safepush init .
-safepush scan . --strict
+## Responsible use
 
-# Optional: pre-commit protection, requires SafePush installed locally
-safepush init . --hook
-```
+If you find a problem in someone else's project, report it privately (the repo's Security tab → *Report a vulnerability*, or its `SECURITY.md`). Never test, collect or share anyone's credentials, and don't post findings publicly. For issues in SafePush itself, see [SECURITY.md](SECURITY.md).
 
-`init` updates `.gitignore` but cannot undo an existing Git commit. `init --hook` modifies the local `.git/hooks` directory only after opt-in. It will **not** replace an existing hook and needs `./node_modules/.bin/safepush` in that repository to run successfully. Hooks can be bypassed; use CI and GitHub push protection too.
+## Contributing
 
-## How it works
+False-positive fixes, new regression rules with a clear "how to fix", tests and translations are all welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) and the [good first issues](https://github.com/Danchikkl/SafePush/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).
 
-```text
-Project files / staged Git index
-              │
-              ▼
-     SafePush local scanner
-              │
-   ┌──────────┼──────────────┐
-   ▼          ▼              ▼
-Token format  .env handling  Browser-exposed variable names
-   └──────────┼──────────────┘
-              ▼
-      Finding + why + fix
-              ▼
-      Rescan after changes
-```
-
-The scan is entirely local: it has **no network requests**, no credential validation, no server, and no analytics. It never prints the matched secret, but **file paths and line numbers** are shown in reports. Treat reports as project-sensitive if paths are confidential.
-
-## Important limitations
-
-- Detection is **pattern/heuristic based**, incomplete, and can produce false positives or false negatives.
-- Only the working tree / Git index is checked; **Git history, remote repositories, and deployed bundles are not scanned**.
-- Ignored files, symlinks, large files (over 1 MB), binary files, and known generated outputs may be skipped.
-- `NEXT_PUBLIC_` and `VITE_` aren't inherently insecure: **public IDs are often intentionally exposed**. For example, `VITE_APP_URL`, `VITE_SUPABASE_URL`, and `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` are not flagged by the current name-based rule. Names such as `VITE_ADMIN_PASSWORD` or `NEXT_PUBLIC_PRIVATE_KEY` are flagged. `NEXT_PUBLIC_FIREBASE_API_KEY` may be intentionally public yet still trigger a warning: the scanner cannot infer confidentiality from a variable name alone. Review the provider's guidance before acting.
-- No full-code analysis, dynamic analysis, dependency audit, cloud scan, or automatic rotation.
-- GitHub's secret scanning and push protection are complementary and should remain enabled.
-- Windows CI tests use Node.js 22. Windows symlink tests skip only when the runner lacks the privilege to create symlinks; this is not a claim that all Windows filesystem edge cases are covered.
-- If a real key was pushed, **revoke it even if you subsequently delete the source line**.
-
-For broader scanning, consider [Gitleaks](https://github.com/gitleaks/gitleaks), [Secretlint](https://github.com/secretlint/secretlint), and [GitHub Secret Scanning](https://docs.github.com/en/code-security/secret-scanning/introduction/about-secret-scanning). We aim to complement, not replace, those tools.
-
-## Why contribute?
-
-SafePush is trying to solve a small but important user problem: **new developers often see a security warning without understanding the repair steps**. Our emphasis is approachable prevention and guided remediation. Please don't add a detector unless you can explain what to do when it fires.
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) and the issue templates. Especially welcome: negative tests, false-positive reductions, better instructions, translations, and safe fixes requiring user approval.
-
-## Roadmap
-
-- **v0.1:** Local scans, Git-index scans, understandable findings, opt-in hook (implemented).
-- **v0.2:** Improved framework-specific remediation, safe preview of suggested edits, better ignore-file handling.
-- **v0.3:** GitHub Action (experimental implementation), broader test matrix and benchmarks on opt-in / synthetic projects.
-- **Agent integration:** Experimental local MCP server for Claude Code / Codex (in main). Experimental opt-in Claude Code hook adapter (`safepush hook claude`). Hooks for other agents and broader client compatibility remain future work.
-- **Later:** Localization and contributor-contributed rule library.
-
-See [docs/launch-playbook.md](docs/launch-playbook.md) for a practical public launch plan.
-
-## Safe disclosure and license
-
-Do not scan repositories you do not own without authorization. Do not validate, collect, or email anyone else's credentials. If you discover an issue in this project, follow [SECURITY.md](SECURITY.md) and use private reporting.
-
-MIT License. © 2026 SafePush contributors.
+MIT licensed. Status: v0.1, experimental.
