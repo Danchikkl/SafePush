@@ -1,0 +1,334 @@
+/**
+ * Scan a repository published on GitHub without running anything from it.
+ *
+ *   safepush scan github:owner/repo [--history=N] [--json | --disclosure]
+ *
+ * Safety model: the repository is untrusted and may be malicious.
+ * - Bare clone: no working tree is created, so no file from the repository is ever written
+ *   to disk as a file (no checkout, no symlinks, no executables, no LFS smudge, no submodules).
+ * - Clone hooks never come from a repository, and hooksPath points at an empty folder anyway.
+ * - Content is read straight from Git objects with `git cat-file` and `git show`, with
+ *   textconv, external diff drivers, filters and fsmonitor disabled, so no command configured
+ *   for a path or attribute can run.
+ * - Only HTTPS to github.com is allowed; owner and repo names are validated, so a spec can never
+ *   become a local path, an `ext::` transport or a command-line option.
+ * - The repository's own .safepush.json and `safepush-ignore` comments are NOT honoured: an
+ *   untrusted repository must not be able to hide its own findings.
+ * - The temporary clone is deleted when the scan ends, also on errors.
+ * Network: this is the only SafePush command that uses the network (one `git clone`). It never
+ * validates or uses any credential it finds.
+ */
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, statSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { addEvidence, priorityOrder } from './evidence.mjs';
+import { scanEncoded } from './decode.mjs';
+import { isAgentConfig, isInstructionFile, scanAgentConfig, scanInstructionFile } from './agent-config.mjs';
+import { finding, isEnvFile, isEnvTemplate, knownSecretProviders, scanContent } from './rules.mjs';
+export const DEFAULT_HISTORY = 200;
+export const MAX_HISTORY = 2000;
+const MAX_FILE_BYTES = 1_000_000;
+const MAX_FILES = 20_000;
+const MAX_CLONE_BYTES = 1_000_000_000;
+const CLONE_TIMEOUT_MS = 300_000;
+const skipExtensions = /\.(?:png|jpe?g|gif|webp|pdf|zip|gz|7z|mp3|mp4|woff2?|ico|lock)$/i;
+const skipDirectories = /(?:^|\/)(?:node_modules|dist|build|\.next|\.nuxt|\.output|coverage|\.turbo|\.svelte-kit|\.venv|venv|__pycache__)\//;
+const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+const REPO = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/;
+/** Accepts `github:owner/repo` and `https://github.com/owner/repo[.git][/]` only. */
+export function parseRepoSpec(spec) {
+    // Forgive common mix-ups: "github:https://github.com/o/r", "github.com/o/r", "www.github.com/o/r".
+    spec = spec.trim().replace(/^github:(?=https:\/\/)/i, '').replace(/^(?:www\.)?github\.com\//i, 'https://github.com/');
+    const m = /^github:([^/\s]+)\/([^/\s]+)$/.exec(spec)
+        ?? /^https:\/\/(?:www\.)?github\.com\/([^/\s?#]+)\/([^/\s?#]+?)(?:\.git)?\/?$/.exec(spec);
+    if (!m)
+        return null;
+    const [owner, repo] = [m[1], m[2].replace(/\.git$/, '')];
+    return OWNER.test(owner) && REPO.test(repo) ? { owner, repo } : null;
+}
+export function isRemoteSpec(arg) {
+    return /^github:/.test(arg) || /^(?:https?:\/\/)?(?:www\.)?github\.com\//i.test(arg);
+}
+// Everything Git could run on its own is switched off for every call.
+function hardening(emptyDir) {
+    return [
+        '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
+        '-c', 'core.hooksPath=' + emptyDir, '-c', 'core.fsmonitor=false',
+        '-c', 'core.symlinks=false', '-c', 'core.sshCommand=false',
+        '-c', 'diff.external=', '-c', 'filter.lfs.process=', '-c', 'filter.lfs.smudge=', '-c', 'filter.lfs.required=false',
+        '-c', 'submodule.recurse=false', '-c', 'fetch.recurseSubmodules=false',
+        '-c', 'safe.bareRepository=all',
+    ];
+}
+function git(args, opts) {
+    const p = spawnSync('git', [...hardening(opts.emptyDir), ...args], {
+        cwd: opts.cwd,
+        input: opts.input,
+        timeout: opts.timeout ?? 60_000,
+        maxBuffer: opts.maxBuffer ?? 64 * 1024 * 1024,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1', GIT_NO_REPLACE_OBJECTS: '1', GIT_ATTR_NOSYSTEM: '1', GIT_OPTIONAL_LOCKS: '0' },
+        stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    if (p.error)
+        throw p.error;
+    if (p.status !== 0)
+        throw new Error('git ' + args[0] + ' failed: ' + String(p.stderr).split('\n').find(l => l.trim())?.slice(0, 200));
+    return p.stdout;
+}
+function dirBytes(dir) {
+    let total = 0;
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const p = join(dir, e.name);
+        total += e.isDirectory() ? dirBytes(p) : e.isFile() ? statSync(p).size : 0;
+    }
+    return total;
+}
+const isBinary = (b) => b.subarray(0, 8192).includes(0);
+export const isLikelyExample = (path) => /(?:^|\/)(?:tests?|__tests__|spec|specs|e2e|fixtures?|__fixtures__|mocks?|__mocks__|docs?|documentation|examples?|samples?|demos?|guides?)\//i.test(path) ||
+    /\.(?:md|mdx|rst|adoc|txt)$/i.test(path) || /(?:^|\/)README[^/]*$/i.test(path) || /(?:^|\/)[^/]*(?:demo|example|sample)[^/]*$/i.test(path) || /\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(path);
+const scannable = (path) => !skipExtensions.test(path) && !skipDirectories.test(path);
+/** Reads blobs by id from `git cat-file --batch` (raw objects: no filters, no textconv). */
+function readBlobs(repoDir, ids, emptyDir) {
+    const out = new Map();
+    for (let i = 0; i < ids.length; i += 500) {
+        const chunk = ids.slice(i, i + 500);
+        const raw = git(['cat-file', '--batch'], { cwd: repoDir, input: chunk.join('\n') + '\n', maxBuffer: 600 * 1024 * 1024, emptyDir });
+        let pos = 0;
+        while (pos < raw.length) {
+            const nl = raw.indexOf(10, pos);
+            const [id, type, sizeText] = raw.subarray(pos, nl).toString('utf8').split(' ');
+            if (type === 'missing' || !sizeText) {
+                pos = nl + 1;
+                continue;
+            }
+            const size = Number(sizeText);
+            out.set(id, raw.subarray(nl + 1, nl + 1 + size));
+            pos = nl + 1 + size + 1;
+        }
+    }
+    return out;
+}
+function scanText(path, text, includeConfig) {
+    const found = [...scanContent(path, text), ...scanEncoded(path, text)];
+    if (includeConfig && isAgentConfig(path))
+        found.push(...scanAgentConfig(path, text));
+    if (includeConfig && isInstructionFile(path))
+        found.push(...scanInstructionFile(path, text));
+    return found;
+}
+// Names that usually hold credentials. Browser-public prefixes (VITE_, NEXT_PUBLIC_ …) are public by
+// design, but a public prefix on a credential name is still reported.
+const secretEnvName = /(?:SECRET|PASSWORD|PASSWD|PWD|TOKEN|PRIVATE|CREDENTIAL|API_?KEY|ACCESS_?KEY|AUTH_?KEY|SERVICE_?ROLE|DATABASE_URL|DB_URL|CONNECTION_STRING|DSN|WEBHOOK|SIGNING|ENCRYPTION|SESSION_KEY|COOKIE_KEY)/i;
+const placeholderValue = /^(?:|""|''|changeme|change-me|replace[-_]?me|your[-_].*|xxx+|example.*|todo|<.*>|\$\{.*\})$/i;
+/** Classifies a committed env file by what it holds: credentials, or only public settings. */
+export function classifyEnvFile(text) {
+    let names = 0, secretNames = 0;
+    for (const line of text.split(/\r?\n/)) {
+        const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
+        if (!m)
+            continue;
+        names++;
+        const value = m[2].trim().replace(/^(['"])(.*)\1$/, '$2');
+        if ((secretEnvName.test(m[1]) && !placeholderValue.test(value)) || knownSecretProviders(value).length)
+            secretNames++;
+    }
+    return { secretNames, names };
+}
+const trackedEnv = (path, text) => {
+    const { secretNames, names } = classifyEnvFile(text);
+    if (secretNames) {
+        return finding('TRACKED_ENV_FILE', 'high', path, undefined, 'Environment file with credentials is committed (' + secretNames + ' credential-like variable' + (secretNames > 1 ? 's' : '') + ')', 'A .env file with credential-like variables is in Git, so anyone who can read the repository can read them.', 'Rotate every credential in it first, then remove the file from Git and add .env rules to .gitignore. Old commits still contain it.');
+    }
+    return finding('TRACKED_ENV_FILE', 'medium', path, undefined, 'Environment file is committed, but no credential-like variables were found (' + names + ' variable' + (names === 1 ? '' : 's') + ')', 'Probably public settings such as site URLs. Not a leak by itself, but secrets added to this file later would be published.', 'Check the variable names. Keep .env files out of Git and commit a .env.example instead.');
+};
+/** One commit's added lines per file, with their line numbers in the new file. */
+function addedLines(patch) {
+    const files = new Map();
+    let current = null;
+    let next = 0;
+    let pendingNew = false;
+    for (const line of patch.split('\n')) {
+        if (line.startsWith('diff --git ')) {
+            current = null;
+            pendingNew = false;
+            continue;
+        }
+        if (line.startsWith('new file mode')) {
+            pendingNew = true;
+            continue;
+        }
+        if (line.startsWith('+++ ')) {
+            const path = line.slice(4).replace(/^b\//, '');
+            if (path === '/dev/null') {
+                current = null;
+                continue;
+            }
+            current = files.get(path) ?? { lines: [], numbers: [], newFile: pendingNew };
+            files.set(path, current);
+            continue;
+        }
+        const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+        if (hunk) {
+            next = Number(hunk[1]);
+            continue;
+        }
+        if (current && line.startsWith('+')) {
+            current.lines.push(line.slice(1));
+            current.numbers.push(next++);
+        }
+        else if (current && line.startsWith(' '))
+            next++;
+    }
+    return files;
+}
+export function scanRemote(ref, historyDepth = DEFAULT_HISTORY) {
+    const depth = Math.max(0, Math.min(MAX_HISTORY, Math.floor(historyDepth)));
+    const work = mkdtempSync(join(tmpdir(), 'safepush-remote-'));
+    const emptyDir = join(work, 'no-hooks');
+    const repoDir = join(work, 'repo.git');
+    mkdirSync(emptyDir);
+    try {
+        // depth + 1 so that every scanned commit still has its parent and shows a real diff.
+        git(['clone', '--bare', '--single-branch', '--no-tags', '--depth', String(depth + 1), '--',
+            'https://github.com/' + ref.owner + '/' + ref.repo + '.git', repoDir], { timeout: CLONE_TIMEOUT_MS, emptyDir });
+        if (dirBytes(repoDir) > MAX_CLONE_BYTES)
+            throw new Error('Repository is larger than 1 GB; not scanned.');
+        return scanBareRepo(repoDir, ref, depth, emptyDir);
+    }
+    finally {
+        rmSync(work, { recursive: true, force: true });
+    }
+}
+/** Scans an already-cloned bare repository. Exported for tests; never checks anything out. */
+export function scanBareRepo(repoDir, ref, depth, emptyDir) {
+    const url = 'https://github.com/' + ref.owner + '/' + ref.repo;
+    {
+        const head = git(['rev-parse', 'HEAD'], { cwd: repoDir, emptyDir }).toString().trim();
+        const link = (sha, path, line) => url + '/blob/' + sha + '/' + path.split('/').map(encodeURIComponent).join('/') + (line ? '#L' + line : '');
+        // 1. Current code: every blob in the HEAD tree.
+        const tree = git(['ls-tree', '-r', '-z', '-l', '--full-tree', 'HEAD'], { cwd: repoDir, emptyDir }).toString('utf8').split('\0').filter(Boolean);
+        if (tree.length > MAX_FILES)
+            throw new Error('Repository has more than ' + MAX_FILES + ' files; not scanned.');
+        const wanted = [];
+        const findings = [];
+        let skipped = 0;
+        for (const entry of tree) {
+            const tab = entry.indexOf('\t');
+            const [mode, type, id, size] = entry.slice(0, tab).split(/\s+/);
+            const path = entry.slice(tab + 1);
+            if (type !== 'blob' || mode === '120000')
+                continue; // submodules and symlinks are never followed
+            const envFile = isEnvFile(path) && !isEnvTemplate(path);
+            if (envFile && Number(size) <= MAX_FILE_BYTES)
+                wanted.push({ id, path });
+            else if (envFile)
+                findings.push({ ...trackedEnv(path, ''), commit: head, inHead: true, url: link(head, path) });
+            if (envFile)
+                continue;
+            if (!scannable(path))
+                continue;
+            if (Number(size) > MAX_FILE_BYTES) {
+                skipped++;
+                continue;
+            }
+            wanted.push({ id, path });
+        }
+        const blobs = readBlobs(repoDir, [...new Set(wanted.map(w => w.id))], emptyDir);
+        let filesScanned = 0;
+        for (const { id, path } of wanted) {
+            const data = blobs.get(id);
+            if (!data || isBinary(data)) {
+                skipped++;
+                continue;
+            }
+            if (isEnvFile(path) && !isEnvTemplate(path))
+                findings.push({ ...trackedEnv(path, data.toString('utf8')), commit: head, inHead: true, url: link(head, path) });
+            filesScanned++;
+            for (const f of scanText(path, data.toString('utf8'), true))
+                findings.push({ ...f, commit: head, inHead: true, url: link(head, path, f.line) });
+        }
+        // 2. History: lines added by each of the last `depth` commits, newest first.
+        const key = (f) => f.rule + '\0' + f.file + '\0' + f.title;
+        const inHead = new Set(findings.map(key));
+        const historical = new Map();
+        const commits = depth ? git(['rev-list', '--max-count=' + depth, 'HEAD'], { cwd: repoDir, emptyDir }).toString().split('\n').filter(Boolean) : [];
+        const shallowRoot = git(['rev-parse', '--is-shallow-repository'], { cwd: repoDir, emptyDir }).toString().trim() === 'true';
+        let commitsScanned = 0;
+        for (const sha of commits) {
+            let patch;
+            try {
+                patch = git(['show', '--format=', '--patch', '--no-color', '--no-ext-diff', '--no-textconv', '--unified=0',
+                    '--diff-filter=AMR', '--no-renames', sha], { cwd: repoDir, emptyDir, maxBuffer: 64 * 1024 * 1024 }).toString('utf8');
+            }
+            catch {
+                skipped++;
+                continue;
+            }
+            commitsScanned++;
+            for (const [path, added] of addedLines(patch)) {
+                const found = [];
+                if (added.newFile && isEnvFile(path) && !isEnvTemplate(path))
+                    found.push(trackedEnv(path, added.lines.join('\n')));
+                if (scannable(path) && added.lines.join('\n').length <= MAX_FILE_BYTES) {
+                    for (const f of scanText(path, added.lines.join('\n'), false))
+                        found.push({ ...f, line: f.line ? added.numbers[f.line - 1] : undefined });
+                }
+                for (const f of found) {
+                    const k = key(f);
+                    if (inHead.has(k))
+                        continue;
+                    // Walking newest to oldest: the last write keeps the commit that first added it.
+                    historical.set(k, { ...f, commit: sha, inHead: false, url: link(sha, path, f.line) });
+                }
+            }
+        }
+        const all = [...findings, ...historical.values()]
+            .map(f => ({ ...addEvidence(f, 'workspace'), commit: f.commit, inHead: f.inHead, url: f.url, likelyExample: isLikelyExample(f.file) }));
+        const rank = (f) => (f.severity === 'high' ? 0 : 2) + (f.likelyExample ? 1 : 0);
+        all.sort((a, b) => rank(a) - rank(b) || priorityOrder(a.priority) - priorityOrder(b.priority) || Number(b.inHead) - Number(a.inHead) || a.file.localeCompare(b.file));
+        return {
+            repo: { ...ref, url, head },
+            filesScanned, commitsScanned, skipped, findings: all,
+            // Shallow means older commits exist that were not downloaded or scanned.
+            historyComplete: !shallowRoot,
+        };
+    }
+}
+/* ------------------------------------------------------------------ disclosure draft */
+const DISCLOSE_RULES = new Set(['KNOWN_SECRET', 'ENCODED_SECRET', 'AGENT_CONFIG_SECRET', 'TRACKED_ENV_FILE']);
+/** A private report for the repository owner: locations and steps, never values. */
+export function disclosureDraft(result) {
+    const included = result.findings.filter(f => f.severity === 'high' && DISCLOSE_RULES.has(f.rule));
+    const omitted = result.findings.length - included.length;
+    const name = result.repo.owner + '/' + result.repo.repo;
+    const items = included.map(f => '- ' + f.title + ': `' + f.file + (f.line ? ':' + f.line : '') + '`' +
+        (f.inHead ? '' : ' (removed from the current code, but still in Git history, commit ' + f.commit.slice(0, 7) + ')') +
+        '\n  ' + f.url).join('\n');
+    const text = [
+        'Subject: Possible exposed credentials in ' + name,
+        '',
+        'Hi,',
+        '',
+        'I found what looks like exposed credentials in ' + name + '. I have not used, tested or shared them, ' +
+            'and I am reporting this privately so you can fix it before someone else finds it.',
+        '',
+        'What I found:',
+        items || '- (nothing to report)',
+        '',
+        'What I would do:',
+        '1. Revoke or rotate each credential with its provider first. Deleting it from the code is not enough: ' +
+            'it stays in Git history and may already have been copied.',
+        '2. Check the provider\'s logs and billing for activity you do not recognise.',
+        '3. Load secrets from environment variables or a secret manager, and keep .env files out of Git.',
+        '4. Optionally clean the history (for example with git filter-repo), but only after rotating.',
+        '5. Turn on GitHub secret scanning and push protection: Settings > Code security.',
+        '',
+        'These results come from pattern matching and may include false positives. Nothing was checked against any service.',
+        '',
+        'I found this with SafePush, a free open-source secret scanner: https://github.com/Danchikkl/SafePush',
+        '',
+        'Best regards,',
+    ].join('\n');
+    return { text, included: included.length, omitted };
+}
