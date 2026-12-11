@@ -17,7 +17,7 @@ export const DEFAULT_POLICY = {
     mode: 'balanced',
     ignorePaths: [],
     disabledRules: [],
-    guards: { prompt: true, output: true, sinks: true, agentConfig: true },
+    guards: { prompt: true, output: true, sinks: true, agentConfig: true, downgrade: true },
 };
 const POLICY_FILE = '.safepush.json';
 const MAX_POLICY_BYTES = 64 * 1024;

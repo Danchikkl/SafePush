@@ -92,6 +92,10 @@ Framework: Next.js
 
 These paths and results are illustrative; the exact number of findings varies by project.
 
+## App configuration checks
+
+Beyond secrets, SafePush flags the settings that most often leave data open in AI-built apps: Supabase tables without Row Level Security, policies that let anyone change every row (including the classic "Service role can manage …" policy that actually applies to everyone), open Firebase rules, Stripe webhooks without signature verification, disabled TLS verification and CORS `*` with credentials. As a Claude Code hook it also asks before an agent edit removes a protection or skips a test. See [App configuration checks](docs/app-checks.md).
+
 ## Scan a repository on GitHub
 
 ```bash

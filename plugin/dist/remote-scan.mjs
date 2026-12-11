@@ -24,6 +24,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { addEvidence, priorityOrder } from './evidence.mjs';
 import { scanEncoded } from './decode.mjs';
+import { exposedSchemas, scanAppFile, scanSupabaseSql, usesSupabase } from './app-config.mjs';
 import { isAgentConfig, isInstructionFile, scanAgentConfig, scanInstructionFile } from './agent-config.mjs';
 import { finding, isEnvFile, isEnvTemplate, knownSecretProviders, scanContent } from './rules.mjs';
 export const DEFAULT_HISTORY = 200;
@@ -115,12 +116,38 @@ function scanText(path, text, includeConfig) {
         found.push(...scanAgentConfig(path, text));
     if (includeConfig && isInstructionFile(path))
         found.push(...scanInstructionFile(path, text));
+    // App configuration is about the current code only, not history.
+    if (includeConfig)
+        found.push(...scanAppFile(path, text));
     return found;
 }
 // Names that usually hold credentials. Browser-public prefixes (VITE_, NEXT_PUBLIC_ …) are public by
 // design, but a public prefix on a credential name is still reported.
-const secretEnvName = /(?:SECRET|PASSWORD|PASSWD|PWD|TOKEN|PRIVATE|CREDENTIAL|API_?KEY|ACCESS_?KEY|AUTH_?KEY|SERVICE_?ROLE|DATABASE_URL|DB_URL|CONNECTION_STRING|DSN|WEBHOOK|SIGNING|ENCRYPTION|SESSION_KEY|COOKIE_KEY)/i;
+const secretEnvName = /(?:SECRET|PASSWORD|PASSWD|PWD|TOKEN|PRIVATE|CREDENTIAL|API_?KEY|ACCESS_?KEY|AUTH_?KEY|SERVICE_?ROLE|DATABASE_URL|DB_URL|CONNECTION_STRING|DSN|WEBHOOK_(?:SECRET|URL|TOKEN|KEY)|SIGNING|ENCRYPTION|SESSION_KEY|COOKIE_KEY)/i;
 const placeholderValue = /^(?:|""|''|changeme|change-me|replace[-_]?me|your[-_].*|xxx+|example.*|todo|<.*>|\$\{.*\})$/i;
+/**
+ * Values that are the same for everyone and grant nothing outside the developer's machine:
+ * localhost URLs and the well-known keys of the local Supabase stack (`supabase start`).
+ */
+export function isLocalDevValue(value) {
+    if (/^[a-z][\w+.-]*:\/\/(?:[^@/\s]*@)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|host\.docker\.internal|\[::1\])(?::\d+)?(?:[/?#]|$)/i.test(value))
+        return true;
+    if (value === 'super-secret-jwt-token-with-at-least-32-characters-long')
+        return true;
+    // Publishable keys are meant to ship in the browser.
+    if (/^(?:sb_publishable_|pk_(?:live|test)_|pk\.)/.test(value))
+        return true;
+    const jwt = /^eyJ[\w-]+\.(eyJ[\w-]+)\.[\w-]+$/.exec(value);
+    if (jwt) {
+        try {
+            return JSON.parse(Buffer.from(jwt[1], 'base64url').toString('utf8')).iss === 'supabase-demo';
+        }
+        catch {
+            return false;
+        }
+    }
+    return false;
+}
 /** Classifies a committed env file by what it holds: credentials, or only public settings. */
 export function classifyEnvFile(text) {
     let names = 0, secretNames = 0;
@@ -130,6 +157,8 @@ export function classifyEnvFile(text) {
             continue;
         names++;
         const value = m[2].trim().replace(/^(['"])(.*)\1$/, '$2');
+        if (isLocalDevValue(value))
+            continue;
         if ((secretEnvName.test(m[1]) && !placeholderValue.test(value)) || knownSecretProviders(value).length)
             secretNames++;
     }
@@ -236,6 +265,9 @@ export function scanBareRepo(repoDir, ref, depth, emptyDir) {
         }
         const blobs = readBlobs(repoDir, [...new Set(wanted.map(w => w.id))], emptyDir);
         let filesScanned = 0;
+        const sqlFiles = [];
+        let packageJson = '';
+        let supabaseConfig = '';
         for (const { id, path } of wanted) {
             const data = blobs.get(id);
             if (!data || isBinary(data)) {
@@ -245,8 +277,20 @@ export function scanBareRepo(repoDir, ref, depth, emptyDir) {
             if (isEnvFile(path) && !isEnvTemplate(path))
                 findings.push({ ...trackedEnv(path, data.toString('utf8')), commit: head, inHead: true, url: link(head, path) });
             filesScanned++;
-            for (const f of scanText(path, data.toString('utf8'), true))
+            const text = data.toString('utf8');
+            for (const f of scanText(path, text, true))
                 findings.push({ ...f, commit: head, inHead: true, url: link(head, path, f.line) });
+            if (/\.sql$/i.test(path))
+                sqlFiles.push({ path, text });
+            if (path === 'package.json')
+                packageJson = text;
+            if (path === 'supabase/config.toml')
+                supabaseConfig = text;
+        }
+        const treePaths = tree.map(e => e.slice(e.indexOf('\t') + 1));
+        if (usesSupabase(treePaths, packageJson)) {
+            for (const f of scanSupabaseSql(sqlFiles, exposedSchemas(supabaseConfig)))
+                findings.push({ ...f, commit: head, inHead: true, url: link(head, f.file, f.line) });
         }
         // 2. History: lines added by each of the last `depth` commits, newest first.
         const key = (f) => f.rule + '\0' + f.file + '\0' + f.title;
@@ -296,37 +340,43 @@ export function scanBareRepo(repoDir, ref, depth, emptyDir) {
     }
 }
 /* ------------------------------------------------------------------ disclosure draft */
-const DISCLOSE_RULES = new Set(['KNOWN_SECRET', 'ENCODED_SECRET', 'AGENT_CONFIG_SECRET', 'TRACKED_ENV_FILE']);
+const CREDENTIAL_RULES = new Set(['KNOWN_SECRET', 'ENCODED_SECRET', 'AGENT_CONFIG_SECRET', 'TRACKED_ENV_FILE']);
+const DATA_ACCESS_RULES = new Set(['SUPABASE_RLS_DISABLED', 'SUPABASE_POLICY_OPEN', 'FIREBASE_RULES_OPEN']);
 /** A private report for the repository owner: locations and steps, never values. */
 export function disclosureDraft(result) {
-    const included = result.findings.filter(f => f.severity === 'high' && DISCLOSE_RULES.has(f.rule));
+    const included = result.findings.filter(f => f.severity === 'high' && (CREDENTIAL_RULES.has(f.rule) || DATA_ACCESS_RULES.has(f.rule)));
     const omitted = result.findings.length - included.length;
     const name = result.repo.owner + '/' + result.repo.repo;
+    const credentials = included.some(f => CREDENTIAL_RULES.has(f.rule));
+    const dataAccess = included.some(f => DATA_ACCESS_RULES.has(f.rule));
+    const what = credentials && dataAccess ? 'exposed credentials and database access rules that look open'
+        : credentials ? 'exposed credentials' : 'database access rules that look open to anyone';
     const items = included.map(f => '- ' + f.title + ': `' + f.file + (f.line ? ':' + f.line : '') + '`' +
         (f.inHead ? '' : ' (removed from the current code, but still in Git history, commit ' + f.commit.slice(0, 7) + ')') +
         '\n  ' + f.url).join('\n');
+    const steps = [];
+    if (credentials)
+        steps.push('Revoke or rotate each credential with its provider first. Deleting it from the code is not enough: it stays in Git history and may already have been copied.', 'Check the provider\'s logs and billing for activity you do not recognise.', 'Load secrets from environment variables or a secret manager, and keep .env files out of Git.');
+    if (dataAccess)
+        steps.push('Check the live database first: the repository may not match it. In Supabase, Dashboard > Advisors > Security lists tables without Row Level Security.', 'Enable Row Level Security on every table the app\'s API can reach and limit policies to the row owner (for example using (auth.uid() = user_id)). For Firebase, require request.auth in the rules.', 'If the data was open, check whether it was read or changed and whether users need to be told.');
+    steps.push('Turn on GitHub secret scanning and push protection: Settings > Code security.');
     const text = [
-        'Subject: Possible exposed credentials in ' + name,
+        'Subject: Possible security issue in ' + name,
         '',
         'Hi,',
         '',
-        'I found what looks like exposed credentials in ' + name + '. I have not used, tested or shared them, ' +
+        'I found what looks like ' + what + ' in ' + name + '. I have not used, tested or accessed anything, ' +
             'and I am reporting this privately so you can fix it before someone else finds it.',
         '',
         'What I found:',
         items || '- (nothing to report)',
         '',
         'What I would do:',
-        '1. Revoke or rotate each credential with its provider first. Deleting it from the code is not enough: ' +
-            'it stays in Git history and may already have been copied.',
-        '2. Check the provider\'s logs and billing for activity you do not recognise.',
-        '3. Load secrets from environment variables or a secret manager, and keep .env files out of Git.',
-        '4. Optionally clean the history (for example with git filter-repo), but only after rotating.',
-        '5. Turn on GitHub secret scanning and push protection: Settings > Code security.',
+        ...steps.map((s, i) => (i + 1) + '. ' + s),
         '',
-        'These results come from pattern matching and may include false positives. Nothing was checked against any service.',
+        'These results come from reading the repository and may include false positives. Nothing was checked against any live service.',
         '',
-        'I found this with SafePush, a free open-source secret scanner: https://github.com/Danchikkl/SafePush',
+        'I found this with SafePush, a free open-source security scanner: https://github.com/Danchikkl/SafePush',
         '',
         'Best regards,',
     ].join('\n');
