@@ -4,7 +4,7 @@ import {spawnSync} from 'node:child_process';
 import {mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readdirSync, symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {parseRepoSpec, isRemoteSpec, scanBareRepo, disclosureDraft, classifyEnvFile, isLikelyExample} from '../dist/remote-scan.mjs';
+import {parseRepoSpec, isRemoteSpec, scanBareRepo, disclosureDraft, classifyEnvFile, isLikelyExample, isLocalDevValue} from '../dist/remote-scan.mjs';
 
 // Synthetic values only, assembled at runtime.
 const token = () => ['gh', 'p_', 'A1b2C3d4E5f6G7h8I9j0'.repeat(2)].join('');
@@ -107,7 +107,7 @@ test('a hostile repository: findings are reported, nothing from it runs', () => 
     const draft = disclosureDraft(result);
     assert.ok(draft.included >= 3);
     assert.ok(!draft.text.includes(token()) && !draft.text.includes(stripe()), 'no secret values in the draft');
-    assert.match(draft.text, /have not used, tested or shared/);
+    assert.match(draft.text, /have not used, tested or accessed anything/);
     assert.match(draft.text, /still in Git history/);
   } finally {
     rmSync(base, {recursive: true, force: true});
@@ -152,4 +152,18 @@ test('public-only .env in a repository is reported as medium', () => {
     assert.match(env.title, /no credential-like variables/);
     assert.equal(disclosureDraft(r).included, 0, 'nothing to disclose');
   } finally { rmSync(base, {recursive: true, force: true}); }
+});
+
+test('local development values are not credentials', () => {
+  const b64 = o => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const demo = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.' + b64({iss: 'supabase-demo', role: 'service_role', exp: 1983812996}) + '.sig_part';
+  const real = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.' + b64({iss: 'supabase', ref: 'abcd', role: 'service_role'}) + '.sig_part';
+  assert.equal(isLocalDevValue(demo), true);
+  assert.equal(isLocalDevValue(real), false);
+  assert.equal(isLocalDevValue('postgresql://postgres:postgres@127.0.0.1:54322/postgres'), true);
+  assert.equal(isLocalDevValue('postgresql://postgres:pw@db.abcd.supabase.co:5432/postgres'), false);
+  assert.equal(isLocalDevValue('http://localhost:54321'), true);
+  assert.equal(classifyEnvFile('SUPABASE_SERVICE_ROLE_KEY=' + demo + '\nDATABASE_URL=postgresql://postgres:postgres@localhost:54322/postgres\n').secretNames, 0);
+  assert.equal(classifyEnvFile('SUPABASE_SERVICE_ROLE_KEY=' + real + '\n').secretNames, 1);
+  assert.equal(classifyEnvFile('POSTMARK_WEBHOOK_USER=crmbot\nPOSTMARK_WEBHOOK_PASSWORD=hunter22\nPOSTMARK_WEBHOOK_AUTHORIZED_IPS=1.2.3.4\nSB_PUBLISHABLE_KEY=sb_publishable_abc\n').secretNames, 1);
 });
