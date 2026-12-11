@@ -10,6 +10,13 @@ SafePush clones the repository to a temporary folder, scans the current code and
 
 This is the only SafePush command that uses the network: one `git clone` over HTTPS from github.com. Like every other command, it never prints, uses or tests the values it finds.
 
+## Reading the results
+
+- **HIGH** is always listed: known credential formats, encoded credentials, credentials in agent configs, and committed `.env` files that contain credential-like variables. Open every one.
+- **MEDIUM** in tests, docs, Markdown, examples and demo files is summarised in one line per rule, because these are almost always sample values. `--all` lists them; `--high-only` hides every medium finding.
+- A committed `.env` with only public settings (for example `VITE_SITE_URL`) is MEDIUM: not a leak by itself, but secrets added to that file later would be published.
+- `github:owner/repo`, `https://github.com/owner/repo` and `github.com/owner/repo` all work, as does the mix-up `github:https://github.com/owner/repo`.
+
 ## Nothing from the repository runs
 
 Treat every repository you scan as potentially malicious. SafePush:

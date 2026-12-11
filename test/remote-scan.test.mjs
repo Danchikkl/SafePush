@@ -4,7 +4,7 @@ import {spawnSync} from 'node:child_process';
 import {mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readdirSync, symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {parseRepoSpec, isRemoteSpec, scanBareRepo, disclosureDraft} from '../dist/remote-scan.mjs';
+import {parseRepoSpec, isRemoteSpec, scanBareRepo, disclosureDraft, classifyEnvFile, isLikelyExample} from '../dist/remote-scan.mjs';
 
 // Synthetic values only, assembled at runtime.
 const token = () => ['gh', 'p_', 'A1b2C3d4E5f6G7h8I9j0'.repeat(2)].join('');
@@ -25,6 +25,11 @@ test('repository specs: only github owner/repo is accepted', () => {
     'https://github.com/a/b/../../c', 'https://evil.example/a/b', 'http://github.com/a/b', 'ext::sh -c id', 'file:///etc',
     'github:a b/c', 'https://github.com/a/b?x=1', 'git@github.com:a/b.git', 'github:a/'])
     assert.equal(parseRepoSpec(bad), null, bad);
+  // Forgiven mix-ups
+  assert.deepEqual(parseRepoSpec('github:https://github.com/n/app'), {owner: 'n', repo: 'app'});
+  assert.deepEqual(parseRepoSpec('github.com/n/app'), {owner: 'n', repo: 'app'});
+  assert.deepEqual(parseRepoSpec(' https://www.github.com/n/app/ '), {owner: 'n', repo: 'app'});
+  assert.equal(isRemoteSpec('github.com/n/app'), true);
   assert.equal(isRemoteSpec('./src'), false);
   assert.equal(isRemoteSpec('github:a/b'), true);
 });
@@ -115,4 +120,36 @@ test('CLI rejects bad specs and mixes before any network use', () => {
   assert.equal(run('scan', 'github:a/b', '--staged').status, 2);
   assert.equal(run('scan', 'github:a/b', '--history=99999').status, 2);
   assert.equal(run('scan', '.', '--disclosure').status, 2);
+});
+
+test('committed .env: credentials are high, public settings are medium', () => {
+  assert.deepEqual(classifyEnvFile('VITE_SITE_URL=https://example.com\nVITE_CONTACT_EMAIL=hi@example.com\n'), {secretNames: 0, names: 2});
+  assert.equal(classifyEnvFile('DATABASE_URL=postgres://u:p@h/db\n').secretNames, 1);
+  assert.equal(classifyEnvFile('STRIPE_SECRET_KEY=' + stripe() + '\n').secretNames, 1);
+  assert.equal(classifyEnvFile('NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY=abc123def456\n').secretNames, 1);
+  assert.equal(classifyEnvFile('API_KEY=\nJWT_SECRET=changeme\nTOKEN=${TOKEN}\n').secretNames, 0, 'empty and placeholder values are not credentials');
+  assert.equal(classifyEnvFile('SOME_VAR=' + token() + '\n').secretNames, 1, 'a known token format counts whatever the name');
+});
+
+test('likely examples: tests, docs, Markdown and examples', () => {
+  for (const p of ['test/a.js', 'src/__tests__/x.ts', 'docs/setup.md', 'README.md', 'examples/app/.env', 'src/guides/x.md', 'app/page.test.tsx', 'scripts/demo.mjs', 'scripts/render-demo-gif.py'])
+    assert.equal(isLikelyExample(p), true, p);
+  for (const p of ['src/app.ts', 'app/page.tsx', 'server/db.js', '.env', 'lib/testing-utils.ts'])
+    assert.equal(isLikelyExample(p), false, p);
+});
+
+test('public-only .env in a repository is reported as medium', () => {
+  const base = mkdtempSync(join(tmpdir(), 'sp-env-'));
+  try {
+    const src = join(base, 'src'); mkdirSync(src); const empty = join(base, 'e'); mkdirSync(empty);
+    git(['init', '-q', '-b', 'main'], src);
+    writeFileSync(join(src, '.env'), 'VITE_SITE_URL=https://example.com\nVITE_CONTACT_EMAIL=hi@example.com\n');
+    git(['add', '-A'], src); git(['commit', '-qm', 'x'], src);
+    const bare = join(base, 'r.git'); git(['clone', '-q', '--bare', src, bare], base);
+    const r = scanBareRepo(bare, {owner: 'o', repo: 'r'}, 10, empty);
+    const env = r.findings.find(f => f.rule === 'TRACKED_ENV_FILE');
+    assert.equal(env.severity, 'medium');
+    assert.match(env.title, /no credential-like variables/);
+    assert.equal(disclosureDraft(r).included, 0, 'nothing to disclose');
+  } finally { rmSync(base, {recursive: true, force: true}); }
 });

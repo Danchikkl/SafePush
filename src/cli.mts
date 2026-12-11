@@ -39,6 +39,8 @@ const USAGE = [
   '  last ' + DEFAULT_HISTORY + ' commits are scanned. The repository\'s own suppressions are ignored.',
   '  --history=N   Commits of history to scan (0-' + MAX_HISTORY + ')',
   '  --disclosure  Print a private report draft for the owner (no secret values)',
+  '  --high-only   List only high-confidence findings',
+  '  --all         Also list medium findings in tests, docs and examples',
 ].join('\n');
 
 const explain: Record<string,string> = {
@@ -141,25 +143,41 @@ function runClaudeHook(): number {
   if (out) process.stdout.write(out + '\n');
   return 0;
 }
-function summarizeRemote(r: RemoteScanResult): void {
+function summarizeRemote(r: RemoteScanResult, opts: { all: boolean; highOnly: boolean }): void {
   console.log('SafePush v' + VERSION + '  ·  github.com/' + r.repo.owner + '/' + r.repo.repo + ' @ ' + r.repo.head.slice(0, 7) +
     '  ·  ' + r.filesScanned + ' file(s), ' + r.commitsScanned + ' commit(s) scanned' + (r.historyComplete ? ' (full history)' : ''));
   if (r.skipped) console.log('Skipped ' + r.skipped + ' oversized/binary file(s) or commit(s) (not scanned).');
   if (!r.findings.length) { console.log('No issues found by current rules. This is NOT a full security audit.'); return; }
-  console.log(r.findings.length + ' finding(s):\n');
-  for (const f of r.findings) {
+  const high = r.findings.filter(f => f.severity === 'high');
+  // HIGH is always listed. MEDIUM in tests/docs/examples is summarised unless --all.
+  const shown = r.findings.filter(f => f.severity === 'high' || (!opts.highOnly && (opts.all || !f.likelyExample)));
+  const folded = opts.highOnly ? [] : r.findings.filter(f => f.severity !== 'high' && f.likelyExample && !opts.all);
+  const hiddenMedium = opts.highOnly ? r.findings.length - high.length : 0;
+  console.log(high.length + ' high, ' + (r.findings.length - high.length) + ' medium finding(s)' +
+    (folded.length ? ' (' + folded.length + ' medium in tests/docs/examples, summarised below)' : '') + ':\n');
+  for (const f of shown) {
     console.log('[' + f.severity.toUpperCase() + '] ' + f.rule + ' — ' + sanitize(f.file + (f.line ? ':' + f.line : '')) +
-      (f.inHead ? '' : '  (history only, commit ' + f.commit.slice(0, 7) + ')'));
+      (f.inHead ? '' : '  (history only, commit ' + f.commit.slice(0, 7) + ')') + (f.likelyExample ? '  (test/docs/example)' : ''));
     console.log('  ' + f.title);
     console.log('  ' + sanitize(f.url));
     if (!f.inHead) console.log('  Removed from the current code, but anyone can still read it in Git history.');
     console.log('  Fix: ' + f.fix + '\n');
   }
+  if (folded.length) {
+    const byRule = new Map<string, number>();
+    for (const f of folded) byRule.set(f.rule, (byRule.get(f.rule) ?? 0) + 1);
+    console.log('Likely examples (medium, in tests/docs/examples): ' + [...byRule].map(([rule, n]) => rule + ' ×' + n).join(', ') + '. Use --all to list them.\n');
+  }
+  if (hiddenMedium) console.log(hiddenMedium + ' medium finding(s) hidden by --high-only.\n');
   console.log('SafePush never prints matched credential values and never tests them. Do not use credentials you find.');
 }
 function runRemote(spec: string, flags: string[]): number {
   const ref = parseRepoSpec(spec);
-  if (!ref) { console.error('Not a GitHub repository. Use github:owner/repo or https://github.com/owner/repo'); return 2; }
+  if (!ref) {
+    console.error('Not a GitHub repository: ' + sanitize(spec));
+    console.error('Use one of:\n  safepush scan github:owner/repo\n  safepush scan https://github.com/owner/repo');
+    return 2;
+  }
   if (flags.includes('--staged')) { console.error('--staged applies to local repositories only.'); return 2; }
   const historyFlag = flags.find(f => f.startsWith('--history='));
   const history = historyFlag ? Number(historyFlag.slice('--history='.length)) : DEFAULT_HISTORY;
@@ -177,7 +195,7 @@ function runRemote(spec: string, flags: string[]): number {
     return draft.included ? 1 : 0;
   }
   if (flags.includes('--json')) console.log(JSON.stringify({ ...result, findings: result.findings.map(f => ({ ...f, file: sanitize(f.file) })) }, null, 2));
-  else summarizeRemote(result);
+  else summarizeRemote(result, { all: flags.includes('--all'), highOnly: flags.includes('--high-only') });
   return result.findings.some(f => f.severity === 'high' || flags.includes('--strict')) ? 1 : 0;
 }
 function main(args: string[]): number {
@@ -195,7 +213,7 @@ function main(args: string[]): number {
     return runClaudeHook();
   }
   if (command !== 'scan' && command !== 'init') { console.error('Unknown command: ' + command + '\n\n' + USAGE); return 2; }
-  const knownFlags = new Set(command === 'scan' ? ['--staged','--strict','--json','--sarif','--disclosure'] : ['--hook']);
+  const knownFlags = new Set(command === 'scan' ? ['--staged','--strict','--json','--sarif','--disclosure','--all','--high-only'] : ['--hook']);
   const unknown = rest.filter(x => x.startsWith('--') && !knownFlags.has(x) && !(command === 'scan' && x.startsWith('--history=')));
   if (unknown.length) { console.error('Unknown option: ' + unknown.join(', ')); return 2; }
   const paths = rest.filter(x => !x.startsWith('--'));

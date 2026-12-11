@@ -25,7 +25,7 @@ import { join } from 'node:path';
 import { addEvidence, priorityOrder } from './evidence.mjs';
 import { scanEncoded } from './decode.mjs';
 import { isAgentConfig, isInstructionFile, scanAgentConfig, scanInstructionFile } from './agent-config.mjs';
-import { finding, isEnvFile, isEnvTemplate, scanContent } from './rules.mjs';
+import { finding, isEnvFile, isEnvTemplate, knownSecretProviders, scanContent } from './rules.mjs';
 export const DEFAULT_HISTORY = 200;
 export const MAX_HISTORY = 2000;
 const MAX_FILE_BYTES = 1_000_000;
@@ -38,6 +38,8 @@ const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const REPO = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/;
 /** Accepts `github:owner/repo` and `https://github.com/owner/repo[.git][/]` only. */
 export function parseRepoSpec(spec) {
+    // Forgive common mix-ups: "github:https://github.com/o/r", "github.com/o/r", "www.github.com/o/r".
+    spec = spec.trim().replace(/^github:(?=https:\/\/)/i, '').replace(/^(?:www\.)?github\.com\//i, 'https://github.com/');
     const m = /^github:([^/\s]+)\/([^/\s]+)$/.exec(spec)
         ?? /^https:\/\/(?:www\.)?github\.com\/([^/\s?#]+)\/([^/\s?#]+?)(?:\.git)?\/?$/.exec(spec);
     if (!m)
@@ -46,7 +48,7 @@ export function parseRepoSpec(spec) {
     return OWNER.test(owner) && REPO.test(repo) ? { owner, repo } : null;
 }
 export function isRemoteSpec(arg) {
-    return /^github:/.test(arg) || /^https?:\/\/(?:www\.)?github\.com\//i.test(arg);
+    return /^github:/.test(arg) || /^(?:https?:\/\/)?(?:www\.)?github\.com\//i.test(arg);
 }
 // Everything Git could run on its own is switched off for every call.
 function hardening(emptyDir) {
@@ -83,6 +85,8 @@ function dirBytes(dir) {
     return total;
 }
 const isBinary = (b) => b.subarray(0, 8192).includes(0);
+export const isLikelyExample = (path) => /(?:^|\/)(?:tests?|__tests__|spec|specs|e2e|fixtures?|__fixtures__|mocks?|__mocks__|docs?|documentation|examples?|samples?|demos?|guides?)\//i.test(path) ||
+    /\.(?:md|mdx|rst|adoc|txt)$/i.test(path) || /(?:^|\/)(?:README|demo|example|sample)[^/]*$/i.test(path) || /\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(path);
 const scannable = (path) => !skipExtensions.test(path) && !skipDirectories.test(path);
 /** Reads blobs by id from `git cat-file --batch` (raw objects: no filters, no textconv). */
 function readBlobs(repoDir, ids, emptyDir) {
@@ -113,7 +117,31 @@ function scanText(path, text, includeConfig) {
         found.push(...scanInstructionFile(path, text));
     return found;
 }
-const trackedEnv = (path) => finding('TRACKED_ENV_FILE', 'high', path, undefined, 'Environment file is committed to the repository', 'A non-template .env file is in Git, so anyone who can read the repository can read its values.', 'Rotate every credential in it first, then remove the file from Git and add .env rules to .gitignore. Old commits still contain it.');
+// Names that usually hold credentials. Browser-public prefixes (VITE_, NEXT_PUBLIC_ …) are public by
+// design, but a public prefix on a credential name is still reported.
+const secretEnvName = /(?:SECRET|PASSWORD|PASSWD|PWD|TOKEN|PRIVATE|CREDENTIAL|API_?KEY|ACCESS_?KEY|AUTH_?KEY|SERVICE_?ROLE|DATABASE_URL|DB_URL|CONNECTION_STRING|DSN|WEBHOOK|SIGNING|ENCRYPTION|SESSION_KEY|COOKIE_KEY)/i;
+const placeholderValue = /^(?:|""|''|changeme|change-me|replace[-_]?me|your[-_].*|xxx+|example.*|todo|<.*>|\$\{.*\})$/i;
+/** Classifies a committed env file by what it holds: credentials, or only public settings. */
+export function classifyEnvFile(text) {
+    let names = 0, secretNames = 0;
+    for (const line of text.split(/\r?\n/)) {
+        const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
+        if (!m)
+            continue;
+        names++;
+        const value = m[2].trim().replace(/^(['"])(.*)\1$/, '$2');
+        if ((secretEnvName.test(m[1]) && !placeholderValue.test(value)) || knownSecretProviders(value).length)
+            secretNames++;
+    }
+    return { secretNames, names };
+}
+const trackedEnv = (path, text) => {
+    const { secretNames, names } = classifyEnvFile(text);
+    if (secretNames) {
+        return finding('TRACKED_ENV_FILE', 'high', path, undefined, 'Environment file with credentials is committed (' + secretNames + ' credential-like variable' + (secretNames > 1 ? 's' : '') + ')', 'A .env file with credential-like variables is in Git, so anyone who can read the repository can read them.', 'Rotate every credential in it first, then remove the file from Git and add .env rules to .gitignore. Old commits still contain it.');
+    }
+    return finding('TRACKED_ENV_FILE', 'medium', path, undefined, 'Environment file is committed, but no credential-like variables were found (' + names + ' variable' + (names === 1 ? '' : 's') + ')', 'Probably public settings such as site URLs. Not a leak by itself, but secrets added to this file later would be published.', 'Check the variable names. Keep .env files out of Git and commit a .env.example instead.');
+};
 /** One commit's added lines per file, with their line numbers in the new file. */
 function addedLines(patch) {
     const files = new Map();
@@ -191,8 +219,13 @@ export function scanBareRepo(repoDir, ref, depth, emptyDir) {
             const path = entry.slice(tab + 1);
             if (type !== 'blob' || mode === '120000')
                 continue; // submodules and symlinks are never followed
-            if (isEnvFile(path) && !isEnvTemplate(path))
-                findings.push({ ...trackedEnv(path), commit: head, inHead: true, url: link(head, path) });
+            const envFile = isEnvFile(path) && !isEnvTemplate(path);
+            if (envFile && Number(size) <= MAX_FILE_BYTES)
+                wanted.push({ id, path });
+            else if (envFile)
+                findings.push({ ...trackedEnv(path, ''), commit: head, inHead: true, url: link(head, path) });
+            if (envFile)
+                continue;
             if (!scannable(path))
                 continue;
             if (Number(size) > MAX_FILE_BYTES) {
@@ -209,6 +242,8 @@ export function scanBareRepo(repoDir, ref, depth, emptyDir) {
                 skipped++;
                 continue;
             }
+            if (isEnvFile(path) && !isEnvTemplate(path))
+                findings.push({ ...trackedEnv(path, data.toString('utf8')), commit: head, inHead: true, url: link(head, path) });
             filesScanned++;
             for (const f of scanText(path, data.toString('utf8'), true))
                 findings.push({ ...f, commit: head, inHead: true, url: link(head, path, f.line) });
@@ -234,7 +269,7 @@ export function scanBareRepo(repoDir, ref, depth, emptyDir) {
             for (const [path, added] of addedLines(patch)) {
                 const found = [];
                 if (added.newFile && isEnvFile(path) && !isEnvTemplate(path))
-                    found.push(trackedEnv(path));
+                    found.push(trackedEnv(path, added.lines.join('\n')));
                 if (scannable(path) && added.lines.join('\n').length <= MAX_FILE_BYTES) {
                     for (const f of scanText(path, added.lines.join('\n'), false))
                         found.push({ ...f, line: f.line ? added.numbers[f.line - 1] : undefined });
@@ -249,8 +284,9 @@ export function scanBareRepo(repoDir, ref, depth, emptyDir) {
             }
         }
         const all = [...findings, ...historical.values()]
-            .map(f => ({ ...addEvidence(f, 'workspace'), commit: f.commit, inHead: f.inHead, url: f.url }));
-        all.sort((a, b) => priorityOrder(a.priority) - priorityOrder(b.priority) || Number(b.inHead) - Number(a.inHead) || a.file.localeCompare(b.file));
+            .map(f => ({ ...addEvidence(f, 'workspace'), commit: f.commit, inHead: f.inHead, url: f.url, likelyExample: isLikelyExample(f.file) }));
+        const rank = (f) => (f.severity === 'high' ? 0 : 2) + (f.likelyExample ? 1 : 0);
+        all.sort((a, b) => rank(a) - rank(b) || priorityOrder(a.priority) - priorityOrder(b.priority) || Number(b.inHead) - Number(a.inHead) || a.file.localeCompare(b.file));
         return {
             repo: { ...ref, url, head },
             filesScanned, commitsScanned, skipped, findings: all,
