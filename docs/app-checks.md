@@ -27,3 +27,11 @@ Before an agent's `Write`, `Edit` or `MultiEdit` is applied, SafePush compares t
 - skips or narrows tests in a test file: `.skip`, `.only`, `xit`, `@pytest.mark.skip`.
 
 Existing code never triggers it, only the change. Turn it off with `"guards": { "downgrade": false }` in `.safepush.json`.
+
+## More Supabase checks
+
+| Rule | What it means |
+|---|---|
+| `SUPABASE_DEFINER_EXPOSED` | A `SECURITY DEFINER` function in an exposed schema still has the default `EXECUTE` for everyone, so anyone with the anon key can call it through `/rest/v1/rpc` and it ignores RLS. High when it writes data without checking `auth.uid()`. Trigger functions and functions with `revoke execute … from public, anon` are skipped. |
+| `SUPABASE_VIEW_BYPASSES_RLS` | A view without `security_invoker = true` runs with its owner's rights, so it shows rows RLS would hide. High when it reads a table that has RLS on. |
+| `SUPABASE_POLICY_USER_METADATA` | A policy reads `user_metadata`, which every user can change from the browser (`supabase.auth.updateUser`). Use `app_metadata` or a roles table. |

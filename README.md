@@ -104,6 +104,8 @@ safepush scan github:owner/repo
 
 Clones read-only to a temporary folder, scans the current code and recent history (keys "deleted" in a later commit are still in Git history), then deletes the clone. **Nothing from the repository is checked out or run.** `--disclosure` prints a private report draft for the owner without secret values. See [Scanning a GitHub repository](docs/remote-scan.md), including how to report findings responsibly.
 
+**Did an agent already weaken it?** `--regressions` replays the history and lists commits that made security weaker (RLS removed, a policy that lets anyone change every row, `verify_jwt = false`, TLS checks off, tests skipped). Locally, `safepush scan --diff=main` does the same for your branch and fails CI if it finds any.
+
 ## Use SafePush with AI coding agents (MCP)
 
 SafePush now has an **experimental local MCP server** that exposes one read-only tool, `safepush_scan`, to compatible agents such as Claude Code and Codex CLI. It uses the same scanner as the CLI; it does not upload source files, validate tokens, or modify your code. The agent can request a workspace or Git-index scan but cannot choose an arbitrary scan path.

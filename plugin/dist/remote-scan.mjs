@@ -25,6 +25,7 @@ import { join } from 'node:path';
 import { addEvidence, priorityOrder } from './evidence.mjs';
 import { scanEncoded } from './decode.mjs';
 import { exposedSchemas, scanAppFile, scanSupabaseSql, usesSupabase } from './app-config.mjs';
+import { detectDowngrade } from './downgrade-guard.mjs';
 import { isAgentConfig, isInstructionFile, scanAgentConfig, scanInstructionFile } from './agent-config.mjs';
 import { finding, isEnvFile, isEnvTemplate, knownSecretProviders, scanContent } from './rules.mjs';
 export const DEFAULT_HISTORY = 200;
@@ -211,7 +212,7 @@ function addedLines(patch) {
     }
     return files;
 }
-export function scanRemote(ref, historyDepth = DEFAULT_HISTORY) {
+export function scanRemote(ref, historyDepth = DEFAULT_HISTORY, options = {}) {
     const depth = Math.max(0, Math.min(MAX_HISTORY, Math.floor(historyDepth)));
     const work = mkdtempSync(join(tmpdir(), 'safepush-remote-'));
     const emptyDir = join(work, 'no-hooks');
@@ -223,7 +224,10 @@ export function scanRemote(ref, historyDepth = DEFAULT_HISTORY) {
             'https://github.com/' + ref.owner + '/' + ref.repo + '.git', repoDir], { timeout: CLONE_TIMEOUT_MS, emptyDir });
         if (dirBytes(repoDir) > MAX_CLONE_BYTES)
             throw new Error('Repository is larger than 1 GB; not scanned.');
-        return scanBareRepo(repoDir, ref, depth, emptyDir);
+        const result = scanBareRepo(repoDir, ref, depth, emptyDir);
+        if (options.regressions)
+            result.regressions = replayRegressions(repoDir, ref, depth, emptyDir);
+        return result;
     }
     finally {
         rmSync(work, { recursive: true, force: true });
@@ -341,7 +345,7 @@ export function scanBareRepo(repoDir, ref, depth, emptyDir) {
 }
 /* ------------------------------------------------------------------ disclosure draft */
 const CREDENTIAL_RULES = new Set(['KNOWN_SECRET', 'ENCODED_SECRET', 'AGENT_CONFIG_SECRET', 'TRACKED_ENV_FILE']);
-const DATA_ACCESS_RULES = new Set(['SUPABASE_RLS_DISABLED', 'SUPABASE_POLICY_OPEN', 'FIREBASE_RULES_OPEN']);
+const DATA_ACCESS_RULES = new Set(['SUPABASE_RLS_DISABLED', 'SUPABASE_POLICY_OPEN', 'FIREBASE_RULES_OPEN', 'SUPABASE_DEFINER_EXPOSED', 'SUPABASE_VIEW_BYPASSES_RLS', 'SUPABASE_POLICY_USER_METADATA']);
 /** A private report for the repository owner: locations and steps, never values. */
 export function disclosureDraft(result) {
     const included = result.findings.filter(f => f.severity === 'high' && (CREDENTIAL_RULES.has(f.rule) || DATA_ACCESS_RULES.has(f.rule)));
@@ -381,4 +385,96 @@ export function disclosureDraft(result) {
         'Best regards,',
     ].join('\n');
     return { text, included: included.length, omitted };
+}
+/* ------------------------------------------------------------------ history replay */
+// Coding agents leave recognisable authors or message trailers. Only the agent's name is kept.
+const AGENTS = [
+    [/lovable|gpt-engineer/i, 'Lovable'],
+    [/\bclaude\b|anthropic\.com|claude code/i, 'Claude'],
+    [/cursoragent|cursor\.com|\bcursor agent\b/i, 'Cursor'],
+    [/copilot/i, 'Copilot'],
+    [/devin-ai|\bdevin\b/i, 'Devin'],
+    [/stackblitz|bolt\.new/i, 'Bolt'],
+    [/replit/i, 'Replit'],
+    [/\bcodex\b|chatgpt-codex|openai\.com/i, 'Codex'],
+    [/\bv0\[bot\]|v0\.dev|vercel-v0/i, 'v0'],
+    [/windsurf|codeium/i, 'Windsurf'],
+    [/\baider\b/i, 'Aider'],
+    [/jules\[bot\]|google-labs-jules/i, 'Jules'],
+];
+export function agentOf(author, message) {
+    const hay = author + '\n' + message.split('\n').filter(l => /co-authored-by|generated with|🤖|^\s*$/i.test(l) || /\[bot\]/.test(l)).join('\n');
+    for (const [re, name] of AGENTS)
+        if (re.test(author) || re.test(hay))
+            return name;
+    return null;
+}
+/**
+ * Replays the last `depth` commits: for every changed file, compares the version before and
+ * after the commit with the same check the Claude Code hook uses, and reports commits that
+ * weakened security. Reads Git objects only, like the rest of the remote scan.
+ */
+export function replayRegressions(repoDir, ref, depth, emptyDir) {
+    const url = 'https://github.com/' + ref.owner + '/' + ref.repo;
+    const commits = depth ? git(['rev-list', '--max-count=' + depth, '--no-merges', 'HEAD'], { cwd: repoDir, emptyDir }).toString().split('\n').filter(Boolean) : [];
+    const out = [];
+    for (const sha of commits) {
+        let meta, changed;
+        try {
+            meta = git(['log', '-1', '--format=%aI%x00%an <%ae>%x00%B', sha], { cwd: repoDir, emptyDir }).toString('utf8').split('\0');
+            changed = git(['diff-tree', '-r', '--root', '--no-commit-id', '--name-status', '--no-renames', '-z', sha], { cwd: repoDir, emptyDir })
+                .toString('utf8').split('\0').filter(Boolean);
+        }
+        catch {
+            continue;
+        }
+        const files = [];
+        for (let i = 0; i + 1 < changed.length; i += 2) {
+            const status = changed[i], path = changed[i + 1];
+            if ((status === 'M' || status === 'A') && scannable(path) && !path.includes('\n'))
+                files.push({ path, added: status === 'A' });
+        }
+        if (!files.length)
+            continue;
+        const specs = files.flatMap(f => (f.added ? [sha + ':' + f.path] : [sha + '^:' + f.path, sha + ':' + f.path]));
+        let blobs;
+        try {
+            blobs = readBlobsBySpec(repoDir, specs, emptyDir);
+        }
+        catch {
+            continue;
+        }
+        const agent = agentOf(meta[1] ?? '', meta[2] ?? '');
+        for (const f of files) {
+            const after = blobs.get(sha + ':' + f.path);
+            const before = f.added ? Buffer.alloc(0) : blobs.get(sha + '^:' + f.path);
+            if (!after || !before || after.length > MAX_FILE_BYTES || before.length > MAX_FILE_BYTES || isBinary(after) || isBinary(before))
+                continue;
+            const changes = detectDowngrade(f.path, before.toString('utf8'), after.toString('utf8'));
+            if (changes.length)
+                out.push({ commit: sha, date: (meta[0] ?? '').slice(0, 10), file: f.path, changes, url: url + '/commit/' + sha, agent });
+        }
+    }
+    return out;
+}
+/** Like readBlobs, but by "<rev>:<path>" specs, keyed by the spec. */
+function readBlobsBySpec(repoDir, specs, emptyDir) {
+    const out = new Map();
+    const raw = git(['cat-file', '--batch'], { cwd: repoDir, input: specs.join('\n') + '\n', maxBuffer: 200 * 1024 * 1024, emptyDir });
+    let pos = 0, i = 0;
+    while (pos < raw.length && i < specs.length) {
+        const nl = raw.indexOf(10, pos);
+        const header = raw.subarray(pos, nl).toString('utf8');
+        const parts = header.split(' ');
+        if (parts[1] !== 'blob') {
+            pos = nl + 1;
+            i++;
+            continue;
+        } // "<spec> missing"
+        const size = Number(parts[2]);
+        out.set(specs[i], raw.subarray(nl + 1, nl + 1 + size));
+        pos = nl + 1 + size + 1;
+        i++;
+    }
+    return out;
 }

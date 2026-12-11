@@ -46,3 +46,32 @@ Please send it the right way:
 - Files over 1 MB, binary files, `node_modules`, build folders and lock files are skipped. Repositories over 1 GB or 20,000 files are refused.
 - Only the default branch is scanned. History older than `--history` commits is not.
 - Not available through the MCP server: an agent cannot start network scans on its own.
+
+## Replaying history: `--regressions`
+
+```
+safepush scan github:owner/repo --history=300 --regressions
+```
+
+Goes through the last N commits and, for every changed file, compares the version before and after
+the commit with the same check the Claude Code hook runs before an agent edits a file. It lists the
+commits that made security weaker: a policy that lets anyone change every row, Row Level Security
+removed, a view that bypasses RLS, `verify_jwt = false`, TLS verification turned off, rate limiting
+removed, tests skipped instead of fixed. When the commit author or trailer names a coding agent
+(Claude, Lovable, Cursor, Copilot, …) the agent is shown; e-mail addresses are never printed.
+
+Like the rest of the remote scan, it only reads Git objects; nothing from the repository runs.
+Docs, plans, lockfiles and vendored code are skipped, and in test files only newly skipped tests count.
+
+On a 39-repository sample of public Supabase projects (December 2026, last 300 commits each),
+16 repositories had 43 such commits; 14 of them were made by a coding agent that signs its commits.
+Each one is a change the hook would have stopped to ask about.
+
+## Local branches: `--diff`
+
+```
+safepush scan --diff=main
+```
+
+Compares your working tree with `main` and lists the changes that weaken security. Exits 1 if there
+are any, so it can run in CI on pull requests.

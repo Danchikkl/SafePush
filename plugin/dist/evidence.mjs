@@ -41,6 +41,18 @@ const observations = {
         evidence: { source: 'configuration', summary: 'A Supabase policy for writes uses (true), which matches every row.' },
         verify: 'Check whether the table holds per-user data. Public read-only tables are often intended; open writes rarely are.',
     },
+    SUPABASE_DEFINER_EXPOSED: {
+        evidence: { source: 'configuration', summary: 'A SECURITY DEFINER function in an exposed schema keeps the default EXECUTE grant to PUBLIC.' },
+        verify: 'Check Supabase Dashboard > Advisors > Security for anon-executable security definer functions.',
+    },
+    SUPABASE_VIEW_BYPASSES_RLS: {
+        evidence: { source: 'configuration', summary: 'A view in an exposed schema is created without security_invoker.' },
+        verify: 'Supabase Advisors report this as a security definer view. Check whether the view exposes rows users should not see.',
+    },
+    SUPABASE_POLICY_USER_METADATA: {
+        evidence: { source: 'configuration', summary: 'A Row Level Security policy reads user_metadata, which users can edit themselves.' },
+        verify: 'Check what the policy grants; Supabase Advisors also flag policies referencing user_metadata.',
+    },
     FIREBASE_RULES_OPEN: {
         evidence: { source: 'configuration', summary: 'Firebase security rules in the repository allow access without any condition.' },
         verify: 'Compare with the rules deployed in the Firebase console; the repository copy can be outdated.',

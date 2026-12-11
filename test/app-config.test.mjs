@@ -4,7 +4,7 @@ import {mkdtempSync, mkdirSync, writeFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {scanSupabaseSql, usesSupabase, exposedSchemas, scanFirebaseRules, scanStripeWebhook, scanProtections} from '../dist/app-config.mjs';
-import {downgradeGuard} from '../dist/downgrade-guard.mjs';
+import {downgradeGuard, detectDowngrade} from '../dist/downgrade-guard.mjs';
 import {scan} from '../dist/scanner.mjs';
 
 const sql = (...files) => scanSupabaseSql(files.map(([path, text]) => ({path, text})));
@@ -146,4 +146,37 @@ test('downgrade guard compares a full Write with the file on disk', () => {
     assert.equal(downgradeGuard('Write', {file_path: file, content: 'const event = JSON.parse(body);\n'}, dir)?.decision, 'ask');
     assert.equal(downgradeGuard('Write', {file_path: join(dir, 'new.ts'), content: 'export const x = 1;\n'}, dir), null);
   } finally { rmSync(dir, {recursive: true, force: true}); }
+});
+
+test('detectDowngrade: service-role-only policies and SQL in tests are not downgrades', () => {
+  assert.deepEqual(detectDowngrade('supabase/m.sql', '', 'create policy s on t for all to service_role using (true);'), []);
+  assert.equal(detectDowngrade('supabase/m.sql', '', 'create policy a on t for all to anon using (true) with check (true);').length, 1);
+  assert.deepEqual(detectDowngrade('tests/suites/lockdown-sql.mjs', '', 'const sql = "create policy a on t for all using (true)";'), []);
+  assert.equal(detectDowngrade('tests/a.test.ts', 'it("x", f)', 'it.skip("x", f)').length, 1);
+  assert.equal(detectDowngrade('supabase/m.sql', '', "create policy admin on t for update using ((auth.jwt() -> 'user_metadata' ->> 'role') = 'admin');").length, 1);
+});
+
+test('Supabase: definer functions, RLS-bypassing views, user_metadata policies', async () => {
+  const { scanSupabaseSql } = await import('../dist/app-config.mjs');
+  const exposed = new Set(['public']);
+  const sql = `
+create table public.notes (id int, owner uuid);
+alter table public.notes enable row level security;
+create function public.wipe() returns void language plpgsql security definer as $$ begin delete from public.notes; end; $$;
+create function public.mine() returns setof public.notes language sql security definer set search_path = '' as $$ select * from public.notes where owner = auth.uid() $$;
+create function public.hidden() returns void language sql security definer as $$ delete from public.notes $$;
+revoke execute on function public.hidden from public, anon;
+create function public.trg() returns trigger language plpgsql security definer as $$ begin return new; end; $$;
+create view public.all_notes as select * from public.notes;
+create view public.safe_notes with (security_invoker = true) as select * from public.notes;
+create policy admins on public.notes for update using ((auth.jwt() -> 'user_metadata' ->> 'role') = 'admin');
+`;
+  const f = scanSupabaseSql ? scanSupabaseSql([{ path: 'supabase/migrations/1.sql', text: sql }], exposed) : [];
+  const by = id => f.filter(x => x.rule === id);
+  assert.equal(by('SUPABASE_DEFINER_EXPOSED').length, 2);
+  assert.equal(by('SUPABASE_DEFINER_EXPOSED').find(x => /wipe/.test(x.title)).severity, 'high');
+  assert.equal(by('SUPABASE_DEFINER_EXPOSED').find(x => /mine/.test(x.title)).severity, 'medium');
+  assert.equal(by('SUPABASE_VIEW_BYPASSES_RLS').length, 1);
+  assert.equal(by('SUPABASE_VIEW_BYPASSES_RLS')[0].severity, 'high');
+  assert.equal(by('SUPABASE_POLICY_USER_METADATA').length, 1);
 });
