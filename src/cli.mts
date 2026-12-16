@@ -5,7 +5,7 @@ import { gitExec, gitRoot } from './git.mjs';
 import { envIgnoreMissing, redactKnownSecrets } from './rules.mjs';
 import { scan } from './scanner.mjs';
 import { routeClaudeHook } from './hook-router.mjs';
-import { detectDowngrade } from './downgrade-guard.mjs';
+import { reviewChangeSet, testsWorthALook } from './downgrade-guard.mjs';
 import { toSarif } from './sarif.mjs';
 import { DEFAULT_HISTORY, MAX_HISTORY, disclosureDraft, isRemoteSpec, parseRepoSpec, scanRemote, type RemoteScanResult } from './remote-scan.mjs';
 import type { Finding, ScanResult } from './types.mjs';
@@ -192,7 +192,7 @@ function runDiff(root: string, base: string, json: boolean): number {
   const repo = gitRoot(root);
   if (!repo) { console.error('--diff needs a Git repository.'); return 2; }
   const names = String(gitExec(repo, ['diff', '--name-status', '--no-renames', '-z', base, '--'])).split('\0').filter(Boolean);
-  const list: { commit: string; date: string; file: string; changes: string[] }[] = [];
+  const set: { path: string; before: string; after: string }[] = [];
   for (let i = 0; i + 1 < names.length; i += 2) {
     const [status, file] = [names[i], names[i + 1]];
     if (status !== 'M' && status !== 'A') continue;
@@ -200,14 +200,19 @@ function runDiff(root: string, base: string, json: boolean): number {
     try { if (status === 'M') before = String(gitExec(repo, ['show', base + ':' + file])); } catch { continue; }
     try { after = readFileSync(join(repo, file), 'utf8'); } catch { continue; }
     if (before.length > 1_000_000 || after.length > 1_000_000 || after.includes('\0')) continue;
-    const changes = detectDowngrade(file, before, after);
-    if (changes.length) list.push({ commit: base, date: '', file, changes });
+    set.push({ path: file, before, after });
   }
-  if (json) console.log(JSON.stringify({ base, regressions: list.map(r => ({ file: sanitize(r.file), changes: r.changes })) }, null, 2));
+  const list = reviewChangeSet(set);
+  const look = testsWorthALook(set);
+  if (json) console.log(JSON.stringify({ base, regressions: list.map(r => ({ file: sanitize(r.file), changes: r.changes })), worthALook: look.map(r => ({ file: sanitize(r.file), changes: r.changes })) }, null, 2));
   else {
     console.log('SafePush v' + VERSION + '  ·  changes since ' + base + ' that weaken security: ' + list.length);
     for (const r of list) { console.log('- ' + sanitize(r.file)); for (const c of r.changes) console.log('    ' + c); }
     if (!list.length) console.log('None found by current rules.');
+    if (look.length) {
+      console.log('\nWorth a look (not counted as a regression): tests changed together with the code they test.');
+      for (const r of look) { console.log('- ' + sanitize(r.file)); for (const c of r.changes) console.log('    ' + c); }
+    }
   }
   return list.length ? 1 : 0;
 }

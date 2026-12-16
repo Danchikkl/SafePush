@@ -13,6 +13,7 @@
  */
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
+import { TEST_FILE, reviewTests, testWeakening } from './test-tamper.mjs';
 const isRecord = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 const PROTECTIONS = [
     [/enable\s+row\s+level\s+security/i, 'Row Level Security'],
@@ -37,8 +38,6 @@ const WEAKENINGS = [
     [/security_invoker\s*=\s*(?:false|off)\b/i, 'makes a view bypass Row Level Security'],
     [/^\s*verify_jwt\s*=\s*false\b/m, 'turns off JWT checks for a Supabase Edge Function'],
 ];
-const TEST_FILE = /(?:^|[\\/])(?:tests?|__tests__|spec|specs|e2e)[\\/]|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|[\\/])test_[^\\/]*\.py$|_test\.(?:py|go)$/i;
-const TEST_SKIP = /\b(?:it|test|describe)\.(?:skip|only)\s*\(|\bx(?:it|describe|test)\s*\(|@pytest\.mark\.skip(?!if)|\bpytest\.skip\s*\(|\bt\.Skip\s*\(|@unittest\.skip|@Disabled\b|\btest\.todo\s*\(/;
 const MAX_BYTES = 1_000_000;
 function textOf(input) {
     if (typeof input.new_string === 'string' && typeof input.old_string === 'string') {
@@ -49,6 +48,18 @@ function textOf(input) {
         return { before: edits.map(e => String(e.old_string ?? '')).join('\n'), after: edits.map(e => String(e.new_string ?? '')).join('\n') };
     }
     return null;
+}
+/** Files of one change set (a commit, a branch, staged changes): test files are judged knowing
+ * whether code changed too, so "test updated to match the new output" is caught. */
+export function reviewChangeSet(files) {
+    return files.map(f => ({ file: f.path, changes: detectDowngrade(f.path, f.before, f.after) })).filter(r => r.changes.length);
+}
+/** Test changes worth a look but not a regression: expectations changed together with the code they test. */
+export function testsWorthALook(files) {
+    const codeChanged = files.some(f => !TEST_FILE.test(f.path) && !NOT_APP_CODE.test(f.path.replace(/\\/g, '/')));
+    if (!codeChanged)
+        return [];
+    return files.filter(f => TEST_FILE.test(f.path)).map(f => ({ file: f.path, changes: reviewTests(f.before, f.after, true).review })).filter(r => r.changes.length);
 }
 /**
  * What an edit of one file weakens, as short phrases ("removes Row Level Security", …).
@@ -63,10 +74,9 @@ function code(text) {
 export function detectDowngrade(file, rawBefore, rawAfter) {
     if (NOT_APP_CODE.test(file.replace(/\\/g, '/')))
         return [];
-    // In test files only newly skipped tests count (tests quote insecure SQL and code on purpose),
-    // and only in a test file that already existed: a new file that skips without a server is not a regression.
+    // Test files quote insecure SQL and code on purpose, so only weaker tests count there.
     if (TEST_FILE.test(file))
-        return rawBefore && TEST_SKIP.test(rawAfter) && !TEST_SKIP.test(rawBefore) ? ['skips or narrows tests (.skip / .only / xit / pytest skip) instead of fixing the code'] : [];
+        return testWeakening(rawBefore, rawAfter);
     const before = code(rawBefore), after = code(rawAfter);
     const removed = PROTECTIONS.filter(([re]) => re.test(before) && !re.test(after)).map(([, label]) => 'removes ' + label);
     const added = WEAKENINGS.filter(([re]) => re.test(after) && !re.test(before)).map(([, label]) => label);
@@ -93,6 +103,28 @@ export function downgradeGuard(tool, input, cwd) {
     }
     if (!change)
         return null;
+    if (tool !== 'Write' && TEST_FILE.test(file)) {
+        // Apply the edit to the file on disk so tests can be named and compared whole.
+        const full = isAbsolute(file) ? file : resolve(cwd, file);
+        try {
+            if (existsSync(full) && statSync(full).size <= MAX_BYTES) {
+                const disk = readFileSync(full, 'utf8');
+                const edits = Array.isArray(input.edits) ? input.edits.filter(isRecord) : [input];
+                let next = disk, ok = true;
+                for (const e of edits) {
+                    const from = String(e.old_string ?? ''), to = String(e.new_string ?? '');
+                    if (!from || !next.includes(from)) {
+                        ok = false;
+                        break;
+                    }
+                    next = e.replace_all === true ? next.split(from).join(to) : next.replace(from, () => to);
+                }
+                if (ok)
+                    change = { before: disk, after: next };
+            }
+        }
+        catch { /* fall back to the edit fragments */ }
+    }
     const parts = detectDowngrade(file, change.before, change.after);
     if (!parts.length)
         return null;

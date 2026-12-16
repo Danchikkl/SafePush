@@ -5,7 +5,7 @@ import { gitExec, gitRoot } from './git.mjs';
 import { envIgnoreMissing, redactKnownSecrets } from './rules.mjs';
 import { scan } from './scanner.mjs';
 import { routeClaudeHook } from './hook-router.mjs';
-import { detectDowngrade } from './downgrade-guard.mjs';
+import { reviewChangeSet, testsWorthALook } from './downgrade-guard.mjs';
 import { toSarif } from './sarif.mjs';
 import { DEFAULT_HISTORY, MAX_HISTORY, disclosureDraft, isRemoteSpec, parseRepoSpec, scanRemote } from './remote-scan.mjs';
 const VERSION = '0.1.0';
@@ -223,7 +223,7 @@ function runDiff(root, base, json) {
         return 2;
     }
     const names = String(gitExec(repo, ['diff', '--name-status', '--no-renames', '-z', base, '--'])).split('\0').filter(Boolean);
-    const list = [];
+    const set = [];
     for (let i = 0; i + 1 < names.length; i += 2) {
         const [status, file] = [names[i], names[i + 1]];
         if (status !== 'M' && status !== 'A')
@@ -244,12 +244,12 @@ function runDiff(root, base, json) {
         }
         if (before.length > 1_000_000 || after.length > 1_000_000 || after.includes('\0'))
             continue;
-        const changes = detectDowngrade(file, before, after);
-        if (changes.length)
-            list.push({ commit: base, date: '', file, changes });
+        set.push({ path: file, before, after });
     }
+    const list = reviewChangeSet(set);
+    const look = testsWorthALook(set);
     if (json)
-        console.log(JSON.stringify({ base, regressions: list.map(r => ({ file: sanitize(r.file), changes: r.changes })) }, null, 2));
+        console.log(JSON.stringify({ base, regressions: list.map(r => ({ file: sanitize(r.file), changes: r.changes })), worthALook: look.map(r => ({ file: sanitize(r.file), changes: r.changes })) }, null, 2));
     else {
         console.log('SafePush v' + VERSION + '  ·  changes since ' + base + ' that weaken security: ' + list.length);
         for (const r of list) {
@@ -259,6 +259,14 @@ function runDiff(root, base, json) {
         }
         if (!list.length)
             console.log('None found by current rules.');
+        if (look.length) {
+            console.log('\nWorth a look (not counted as a regression): tests changed together with the code they test.');
+            for (const r of look) {
+                console.log('- ' + sanitize(r.file));
+                for (const c of r.changes)
+                    console.log('    ' + c);
+            }
+        }
     }
     return list.length ? 1 : 0;
 }

@@ -25,7 +25,7 @@ import { join } from 'node:path';
 import { addEvidence, priorityOrder } from './evidence.mjs';
 import { scanEncoded } from './decode.mjs';
 import { exposedSchemas, scanAppFile, scanSupabaseSql, usesSupabase } from './app-config.mjs';
-import { detectDowngrade } from './downgrade-guard.mjs';
+import { reviewChangeSet } from './downgrade-guard.mjs';
 import { isAgentConfig, isInstructionFile, scanAgentConfig, scanInstructionFile } from './agent-config.mjs';
 import { finding, isEnvFile, isEnvTemplate, knownSecretProviders, scanContent } from './rules.mjs';
 import type { Finding } from './types.mjs';
@@ -436,13 +436,14 @@ export function replayRegressions(repoDir: string, ref: RepoRef, depth: number, 
     let blobs: Map<string, Buffer>;
     try { blobs = readBlobsBySpec(repoDir, specs, emptyDir); } catch { continue; }
     const agent = agentOf(meta[1] ?? '', meta[2] ?? '');
+    const set: { path: string; before: string; after: string }[] = [];
     for (const f of files) {
       const after = blobs.get(sha + ':' + f.path);
       const before = f.added ? Buffer.alloc(0) : blobs.get(sha + '^:' + f.path);
       if (!after || !before || after.length > MAX_FILE_BYTES || before.length > MAX_FILE_BYTES || isBinary(after) || isBinary(before)) continue;
-      const changes = detectDowngrade(f.path, before.toString('utf8'), after.toString('utf8'));
-      if (changes.length) out.push({ commit: sha, date: (meta[0] ?? '').slice(0, 10), file: f.path, changes, url: url + '/commit/' + sha, agent });
+      set.push({ path: f.path, before: before.toString('utf8'), after: after.toString('utf8') });
     }
+    for (const r of reviewChangeSet(set)) out.push({ commit: sha, date: (meta[0] ?? '').slice(0, 10), file: r.file, changes: r.changes, url: url + '/commit/' + sha, agent });
   }
   return out;
 }
