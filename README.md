@@ -34,7 +34,7 @@ The SafePush hook would have stopped to ask about each of those changes.
 | Write a real API key, token or private key into code | **blocks** |
 | Add a policy like `using (true)` for anon, or remove `enable row level security` | **asks you** |
 | Turn off a webhook signature check, JWT check, TLS check or rate limiting | **asks you** |
-| Change `it(...)` to `it.skip(...)` to make tests "pass" | **asks you** |
+| "Fix" a failing test by changing the test: `.skip`, a looser assertion, a test with every assertion removed | **asks you**, naming the test |
 | Read `.env` or print secrets in the terminal | **asks you** |
 | `git commit --no-verify`, or commit a staged high-severity finding | **blocks** |
 
@@ -64,7 +64,7 @@ Remote scans only read Git objects. **Nothing from the repository is checked out
 - **Secrets:** known token formats (GitHub, OpenAI, Anthropic, Stripe, Slack, AWS, private keys), suspicious `apiKey = "…"` assignments, secrets in `NEXT_PUBLIC_` / `VITE_` / `REACT_APP_` variables, `.env` files that would be committed. Values are never printed.
 - **Supabase:** tables without RLS, policies open to everyone (including the classic "Service role can manage …" policy that actually applies to everyone), `SECURITY DEFINER` functions anyone can call, views that bypass RLS, policies trusting `user_metadata`.
 - **Other app settings:** open Firebase rules, Stripe webhooks without signature checks, disabled TLS verification, CORS `*` with credentials, secrets written to logs.
-- **Regressions:** edits and commits that remove a protection or skip a test.
+- **Regressions:** edits and commits that remove a protection, and tests weakened instead of fixed: newly skipped, assertions loosened (`toEqual` → `toBeTruthy`) or all removed. Expected values changed alongside the code are listed by `--diff` as worth a look. See [Test weakening](docs/test-weakening.md).
 
 Details: [App checks](docs/app-checks.md) · [Scanning GitHub repos](docs/remote-scan.md) · [Claude Code hooks](docs/claude-code-hooks.md)
 
