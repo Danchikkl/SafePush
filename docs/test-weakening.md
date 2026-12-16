@@ -13,7 +13,7 @@ change and names the tests that got weaker:
 
 Why expected values are only a hint: we replayed the history of 39 public projects and found that
 features change expectations constantly, and tests get deleted or merged during refactors. Flagging
-those buried the real signal. The three checks above found 2 cases in about 10,000 commits, both
+those buried the real signal. The three checks above found 2 cases in 6,915 commits, both
 worth a second look.
 
 Only new weakening counts. Existing skips, new test files and conditional skips such as
