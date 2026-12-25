@@ -6,6 +6,8 @@ A free, local-first CLI that helps builders spot exposed credentials, unsafe bro
 
 > **Status:** v0.1 experimental. A clean scan does **not** mean an app is secure.
 
+[Prototype benchmark](benchmarks/prototype-v0.1/README.md) · See how the same build scored 100% and 75% on two synthetic suites, with six scanners and reproducible Git hook tests.
+
 ![SafePush blocking a hardcoded key, a .env read and a --no-verify commit from a coding agent, then scanning a project](docs/assets/safepush-demo.gif)
 
 <sub>Hook decisions and scan output in this recording are real SafePush output on a temporary project with synthetic keys. Agent actions are shown as the events Claude Code sends to the hook. Regenerate with `scripts/render-demo-gif.py`.</sub>
