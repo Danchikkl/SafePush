@@ -1,0 +1,31 @@
+scenario,trial,commit_exit,commit_created,diagnostic
+clean,0,0,1,SafePush v0.1.0  ·  staged  ·  1 file(s) scanned No issues found by current rules. This is NOT a full security audit.
+high,0,1,0,SafePush v0.1.0  ·  staged  ·  1 file(s) scanned 1 finding(s):  [HIGH] KNOWN_SECRET — settings.py:1   Possible AWS access key ID   Priority:
+medium,0,0,1,SafePush v0.1.0  ·  staged  ·  1 file(s) scanned 1 finding(s):  [MEDIUM] KNOWN_SECRET — settings.py:1   Possible Google API key (may be inte
+absent,0,0,1,
+missing_cli,0,1,0,SafePush: missing local CLI. Run npm install (or remove the hook).
+missing_node,0,1,0,env: ‘node’: No such file or directory
+clean,1,0,1,SafePush v0.1.0  ·  staged  ·  1 file(s) scanned No issues found by current rules. This is NOT a full security audit.
+high,1,1,0,SafePush v0.1.0  ·  staged  ·  1 file(s) scanned 1 finding(s):  [HIGH] KNOWN_SECRET — settings.py:1   Possible AWS access key ID   Priority:
+medium,1,0,1,SafePush v0.1.0  ·  staged  ·  1 file(s) scanned 1 finding(s):  [MEDIUM] KNOWN_SECRET — settings.py:1   Possible Google API key (may be inte
+absent,1,0,1,
+missing_cli,1,1,0,SafePush: missing local CLI. Run npm install (or remove the hook).
+missing_node,1,1,0,env: ‘node’: No such file or directory
+clean,2,0,1,SafePush v0.1.0  ·  staged  ·  1 file(s) scanned No issues found by current rules. This is NOT a full security audit.
+high,2,1,0,SafePush v0.1.0  ·  staged  ·  1 file(s) scanned 1 finding(s):  [HIGH] KNOWN_SECRET — settings.py:1   Possible AWS access key ID   Priority:
+medium,2,0,1,SafePush v0.1.0  ·  staged  ·  1 file(s) scanned 1 finding(s):  [MEDIUM] KNOWN_SECRET — settings.py:1   Possible Google API key (may be inte
+absent,2,0,1,
+missing_cli,2,1,0,SafePush: missing local CLI. Run npm install (or remove the hook).
+missing_node,2,1,0,env: ‘node’: No such file or directory
+clean,3,0,1,SafePush v0.1.0  ·  staged  ·  1 file(s) scanned No issues found by current rules. This is NOT a full security audit.
+high,3,1,0,SafePush v0.1.0  ·  staged  ·  1 file(s) scanned 1 finding(s):  [HIGH] KNOWN_SECRET — settings.py:1   Possible AWS access key ID   Priority:
+medium,3,0,1,SafePush v0.1.0  ·  staged  ·  1 file(s) scanned 1 finding(s):  [MEDIUM] KNOWN_SECRET — settings.py:1   Possible Google API key (may be inte
+absent,3,0,1,
+missing_cli,3,1,0,SafePush: missing local CLI. Run npm install (or remove the hook).
+missing_node,3,1,0,env: ‘node’: No such file or directory
+clean,4,0,1,SafePush v0.1.0  ·  staged  ·  1 file(s) scanned No issues found by current rules. This is NOT a full security audit.
+high,4,1,0,SafePush v0.1.0  ·  staged  ·  1 file(s) scanned 1 finding(s):  [HIGH] KNOWN_SECRET — settings.py:1   Possible AWS access key ID   Priority:
+medium,4,0,1,SafePush v0.1.0  ·  staged  ·  1 file(s) scanned 1 finding(s):  [MEDIUM] KNOWN_SECRET — settings.py:1   Possible Google API key (may be inte
+absent,4,0,1,
+missing_cli,4,1,0,SafePush: missing local CLI. Run npm install (or remove the hook).
+missing_node,4,1,0,env: ‘node’: No such file or directory
