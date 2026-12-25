@@ -4,7 +4,7 @@
 
 A free, local-first CLI that helps builders spot exposed credentials, unsafe browser environment variables, and common `.env` mistakes. Designed for Next.js, Vite, and people who build with AI coding assistants. No account, API key, AI subscription, or telemetry.
 
-> **Status:** v0.1 experimental. A clean scan does **not** mean an app is secure.
+> **Status:** v0.2 experimental. A clean scan does **not** mean an app is secure.
 
 ![SafePush blocking a hardcoded key, a .env read and a --no-verify commit from a coding agent, then scanning a project](docs/assets/safepush-demo.gif)
 
@@ -72,7 +72,7 @@ Want to help improve the next release? [Explore beginner-friendly issues](https:
 Example result (synthetic values; credentials never shown):
 
 ```text
-SafePush v0.1.0  ·  workspace  ·  3 file(s) scanned
+SafePush v0.2.0  ·  workspace  ·  3 file(s) scanned
 Framework: Next.js
 3 finding(s):
 
@@ -114,7 +114,25 @@ To check every write and commit **without relying on the agent to call a tool**,
 
 SafePush has been [listed in the M8ven MCP Trust Index](https://m8ven.ai/mcp/danchikkl/safepush), a third-party directory of MCP servers. **A directory listing alone does not mean SafePush is certified, endorsed, security-audited, or a verified publisher.** Refer to M8ven's listing for its current assessment and verification status.
 
-## Evidence-first triage (v0.2 preview)
+## Check your setup after cloning
+
+Run `safepush doctor` in a working tree. From a source checkout, use `node dist/cli.mjs doctor /path/to/project --json` after building. Node 22+ and Git are required.
+
+Doctor checks the generated pre-commit hook and the local executable path. It runs this copy of SafePush on two staged files in a disposable Git repository, one clean and one with a synthetic marker. It never invokes the target project's hook or local CLI. No tracked files or index entries in your project are changed.
+
+| Exit | Status | Meaning |
+| --- | --- | --- |
+| 0 | configured | The standard hook and executable are present and the isolated scan passed. |
+| 1 | attention | Something is missing, disabled or custom. Inspect the suggested next steps. |
+| 2 | inconclusive | Check the arguments, Git, working tree, permissions or probe failure. |
+
+`hookExecution: "not_tested"` is intentional. A present executable might be stale, broken or unrelated. Doctor cannot certify that your editor invokes the hook, confirm that your team installed it or inspect Claude Code. Custom hook managers require manual review. Treat it as a local diagnostic, not a required CI check on a fresh clone.
+
+To opt in, install the local dependency and run `safepush init --hook` from the repository root. Linked worktrees share the standard hooks directory. This updates ignore rules and preserves existing hooks. Run Doctor again after installation.
+
+[See v0.2 results and limitations](docs/v0.2.md)
+
+## Evidence-first triage
 
 Every finding now includes `priority` (`urgent`, `high`, or `review`), a **fixed, secret-free** `evidence` description, and manual `verify` guidance. Priorities help decide what to investigate first, **not** whether credentials are genuine or exploitable. JSON fields are additive; exit codes and severities are unchanged. See [design notes and limitations](docs/evidence-first-v0.2.md).
 
@@ -128,11 +146,12 @@ SafePush also includes an **experimental read-only composite GitHub Action** to 
 |---|---|
 | `scan .` | Scan Git-tracked and untracked, non-ignored local text files |
 | `scan --staged` | Scan **the Git index**, not potentially different working-tree contents |
-| Known token patterns | Detect a small set of GitHub, OpenAI-style, Anthropic, Stripe (secret and restricted), Slack, AWS access key ID and private-key-block formats; Google API keys as medium |
+| Known token patterns | Detect a small set of GitHub, GitLab, npm, SendGrid, OpenAI-style, Anthropic, Stripe (secret and restricted), Slack, AWS access key ID and private-key-block formats; Google API keys as medium |
 | Generic credential heuristic | Flag some suspicious assignments (`OPENAI_API_KEY = "…"`, `apiKey: '…'`, JSON keys, passwords inside DB URLs), clearly labeled as uncertain |
 | Client-exposed environment variables | Warn about sensitive names beginning with `NEXT_PUBLIC_`, `VITE_`, and `REACT_APP_` |
 | Tracked `.env` detection | Warn if a non-template env file is tracked or staged |
 | `init` | Add common `.env` patterns to `.gitignore` without replacing unrelated rules |
+| `doctor [path] [--json]` | Check Git setup and exercise an isolated staged scan |
 | `init --hook` | Opt-in pre-commit hook; never overwrite an existing one |
 | `scan --json` | Structured report with **no matched secret values or code snippets** |
 | Evidence-first triage | Deterministic priority, provenance and safe manual verification hints |
@@ -214,7 +233,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and the issue templates. Especially welco
 ## Roadmap
 
 - **v0.1:** Local scans, Git-index scans, understandable findings, opt-in hook (implemented).
-- **v0.2:** Improved framework-specific remediation, safe preview of suggested edits, better ignore-file handling.
+- **v0.2:** Local setup diagnostics, three additional token patterns and evidence-first triage.
+- **Planned:** Improved framework-specific remediation, safe preview of suggested edits and better ignore-file handling.
 - **v0.3:** GitHub Action (experimental implementation), broader test matrix and benchmarks on opt-in / synthetic projects.
 - **Agent integration:** Experimental local MCP server for Claude Code / Codex (in main). Experimental opt-in Claude Code hook adapter (`safepush hook claude`). Hooks for other agents and broader client compatibility remain future work.
 - **Later:** Localization and contributor-contributed rule library.

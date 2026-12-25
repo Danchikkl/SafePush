@@ -18,6 +18,7 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/cli.mjs\" hook claude",
+            "onFailure": "block",
             "timeout": 30
           }
         ]
