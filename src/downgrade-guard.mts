@@ -1,0 +1,139 @@
+/**
+ * Security-downgrade guard (Claude Code PreToolUse on Write / Edit / MultiEdit).
+ *
+ * Asks before an agent edit makes an app less safe, the moment it happens:
+ *   - removes a protection that was there (RLS enable, Stripe signature check, JWT verify,
+ *     CSRF, rate limiting, helmet)
+ *   - adds a weakening (RLS disable, write policy using (true), open Firebase rules, TLS
+ *     verification off, CORS * with credentials, csrf_exempt, JWT "none", security lint off)
+ *   - skips or narrows tests in a test file (.skip, xit, .only, pytest skip), the classic way
+ *     to make a failing security test "pass"
+ * Compares the text before and after the edit, so existing code never triggers it. Textual and
+ * deterministic: a reason to look, not a verdict. Never blocks; it asks.
+ */
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { isAbsolute, resolve } from 'node:path';
+import { TEST_FILE, reviewTests, testWeakening } from './test-tamper.mjs';
+
+type Json = Record<string, unknown>;
+const isRecord = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
+export type DowngradeDecision = { decision: 'ask'; reason: string } | null;
+
+const PROTECTIONS: [RegExp, string][] = [
+  [/enable\s+row\s+level\s+security/i, 'Row Level Security'],
+  [/construct_?event(?:Async)?|verifyHeader|verify_header|ConstructEvent/i, 'Stripe webhook signature verification'],
+  [/\bjwt\.verify\s*\(|\bjwtVerify\s*\(|\bjwt\.decode\([^)]*verify_signature['"]?\s*:\s*True/i, 'JWT signature verification'],
+  [/\bcsrf\w*\s*\(|\bcsrfProtection\b|CsrfViewMiddleware|protect_from_forgery/i, 'CSRF protection'],
+  [/\brateLimit\s*\(|\brate_limit\s*\(|\bfrom\s+['\"]express-rate-limit['\"]|require\(\s*['\"]express-rate-limit['\"]\s*\)|@limiter\.limit|\bThrottle\w*\s*\(/i, 'rate limiting'],
+  [/\bhelmet\s*\(/, 'security headers (helmet)'],
+  [/\brequest\.auth\s*!=\s*null|\bauth\.uid\s*(?:==|===)|\bauth\.uid\(\)\s*=/, 'an ownership/authentication check'],
+];
+
+const WEAKENINGS: [RegExp, string][] = [
+  [/disable\s+row\s+level\s+security/i, 'disables Row Level Security'],
+  [/\bcreate\s+policy\b(?![^;]*\bto\s+(?:service_role|authenticated)(?:\s*,\s*(?:service_role|authenticated))*\s*(?:using|with)\b)[^;]*\bfor\s+(?:all|update|delete)\b[^;]*\busing\s*\(\s*true\s*\)/i, 'adds a policy that lets anyone, even without signing in, change every row'],
+  [/\bcreate\s+policy\b[^;]*\bfor\s+(?:all|update|delete)\b[^;]*\bto\s+authenticated\s+using\s*\(\s*true\s*\)/i, 'adds a policy that lets any signed-in user change every row'],
+  [/\ballow\s+[a-z,\s]*\b(?:write|create|update|delete)\b[a-z,\s]*(?::\s*if\s+true)?\s*;/, 'opens Firebase rules for writing'],
+  [/"\.write"\s*:\s*(?:true|"true")/, 'opens a Realtime Database path for writing'],
+  [/\brejectUnauthorized\s*:\s*false\b|\bNODE_TLS_REJECT_UNAUTHORIZED\s*[=:]\s*['"]?0\b|\bverify\s*=\s*False\b|\bInsecureSkipVerify\s*:\s*true\b/, 'turns off TLS certificate verification'],
+  [/@csrf_exempt\b|skip_forgery_protection|skip_before_action\s+:verify_authenticity_token/, 'turns off CSRF protection'],
+  [/\balgorithms\s*[=:]\s*\[\s*['"]none['"]|['"]verify_signature['"]\s*:\s*False/i, 'accepts unsigned JWTs'],
+  [/eslint-disable(?:-next-line|-line)?\s+[\w/,\s-]*security|#\s*nosec\b|@SuppressWarnings\(["']?security/i, 'silences a security lint rule'],
+  [/\bcreate\s+policy\b[^;]*(?:user_metadata|raw_user_meta_data)/i, 'adds a policy that trusts user_metadata, which every user can edit'],
+  [/security_invoker\s*=\s*(?:false|off)\b/i, 'makes a view bypass Row Level Security'],
+  [/^\s*verify_jwt\s*=\s*false\b/m, 'turns off JWT checks for a Supabase Edge Function'],
+];
+
+
+const MAX_BYTES = 1_000_000;
+
+function textOf(input: Json): { before: string; after: string } | null {
+  if (typeof input.new_string === 'string' && typeof input.old_string === 'string') {
+    return { before: input.old_string, after: input.new_string };
+  }
+  if (Array.isArray(input.edits)) {
+    const edits = input.edits.filter(isRecord);
+    return { before: edits.map(e => String(e.old_string ?? '')).join('\n'), after: edits.map(e => String(e.new_string ?? '')).join('\n') };
+  }
+  return null;
+}
+
+/** Files of one change set (a commit, a branch, staged changes): test files are judged knowing
+ * whether code changed too, so "test updated to match the new output" is caught. */
+export function reviewChangeSet(files: { path: string; before: string; after: string }[]): { file: string; changes: string[] }[] {
+  return files.map(f => ({ file: f.path, changes: detectDowngrade(f.path, f.before, f.after) })).filter(r => r.changes.length);
+}
+/** Test changes worth a look but not a regression: expectations changed together with the code they test. */
+export function testsWorthALook(files: { path: string; before: string; after: string }[]): { file: string; changes: string[] }[] {
+  const codeChanged = files.some(f => !TEST_FILE.test(f.path) && !NOT_APP_CODE.test(f.path.replace(/\\/g, '/')));
+  if (!codeChanged) return [];
+  return files.filter(f => TEST_FILE.test(f.path)).map(f => ({ file: f.path, changes: reviewTests(f.before, f.after, true).review })).filter(r => r.changes.length);
+}
+
+/**
+ * What an edit of one file weakens, as short phrases ("removes Row Level Security", …).
+ * Pure: shared by the hook, `scan --diff` and the GitHub history replay.
+ */
+// Prose, plans, lockfiles and vendored code describe or ship other people's code, not the app's.
+const NOT_APP_CODE = /\.(?:md|mdx|txt|rst|adoc|lock)$|(?:^|\/)(?:package(?:-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$|(?:^|\/)(?:docs?|vendor|third_party|node_modules|site-packages|\.lovable|\.agents?|\.claude|\.cursor|skills)\//i;
+/** Drops whole-line comments so that a removed comment mentioning a protection is not a removal. */
+function code(text: string): string {
+  return text.split('\n').filter(l => !/^\s*(?:\/\/|#(?!\s*nosec)|--|\*|\/\*)/.test(l)).join('\n');
+}
+
+const CREATE_TABLE = /\bcreate\s+table\b/i;
+/** A policy's own name is prose: "Enable read access for all users" is not a FOR ALL policy. */
+function blankPolicyNames(text: string): string {
+  return text.replace(/(\bcreate\s+policy\s+)"[^"]*"/gi, '$1"_"');
+}
+
+export function detectDowngrade(file: string, rawBefore: string, rawAfter: string): string[] {
+  if (NOT_APP_CODE.test(file.replace(/\\/g, '/'))) return [];
+  // Test files quote insecure SQL and code on purpose, so only weaker tests count there.
+  if (TEST_FILE.test(file)) return testWeakening(rawBefore, rawAfter);
+  const before = blankPolicyNames(code(rawBefore)), after = blankPolicyNames(code(rawAfter));
+  const removed = PROTECTIONS.filter(([re]) => re.test(before) && !re.test(after))
+    // The table went away with its RLS line (a migration moved or squashed): nothing is left unprotected here.
+    .filter(([, label]) => !(label === 'Row Level Security' && CREATE_TABLE.test(before) && !CREATE_TABLE.test(after)))
+    .map(([, label]) => 'removes ' + label);
+  const added = WEAKENINGS.filter(([re]) => re.test(after) && !re.test(before)).map(([, label]) => label);
+  return [...removed, ...added];
+}
+
+export function downgradeGuard(tool: string, input: Json, cwd: string): DowngradeDecision {
+  if (!['Write', 'Edit', 'MultiEdit'].includes(tool)) return null;
+  const file = typeof input.file_path === 'string' ? input.file_path : '';
+  if (!file) return null;
+  let change = textOf(input);
+  if (tool === 'Write') {
+    if (typeof input.content !== 'string') return null;
+    const full = isAbsolute(file) ? file : resolve(cwd, file);
+    let before = '';
+    try { if (existsSync(full) && statSync(full).isFile() && statSync(full).size <= MAX_BYTES) before = readFileSync(full, 'utf8'); } catch { /* new file */ }
+    change = { before, after: input.content };
+  }
+  if (!change) return null;
+  if (tool !== 'Write' && TEST_FILE.test(file)) {
+    // Apply the edit to the file on disk so tests can be named and compared whole.
+    const full = isAbsolute(file) ? file : resolve(cwd, file);
+    try {
+      if (existsSync(full) && statSync(full).size <= MAX_BYTES) {
+        const disk = readFileSync(full, 'utf8');
+        const edits = Array.isArray(input.edits) ? input.edits.filter(isRecord) : [input];
+        let next = disk, ok = true;
+        for (const e of edits) {
+          const from = String(e.old_string ?? ''), to = String(e.new_string ?? '');
+          if (!from || !next.includes(from)) { ok = false; break; }
+          next = e.replace_all === true ? next.split(from).join(to) : next.replace(from, () => to);
+        }
+        if (ok) change = { before: disk, after: next };
+      }
+    } catch { /* fall back to the edit fragments */ }
+  }
+  const parts = detectDowngrade(file, change.before, change.after);
+  if (!parts.length) return null;
+  return { decision: 'ask', reason:
+    'SafePush: this edit to ' + file.replaceAll('\\', '/').split('/').slice(-3).join('/') + ' ' + parts.join('; ') + '. ' +
+    'Agents sometimes weaken security to make an error or a failing test go away. Approve only if this change is intended; ' +
+    'otherwise fix the underlying problem and keep the protection.' };
+}

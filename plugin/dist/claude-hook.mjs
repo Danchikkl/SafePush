@@ -17,6 +17,7 @@ import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
 import { gitExec, gitRoot } from './git.mjs';
 import { isEnvFile, isEnvTemplate, redactKnownSecrets, scanContent } from './rules.mjs';
 import { scan } from './scanner.mjs';
+import { reviewChangeSet } from './downgrade-guard.mjs';
 const MAX_LISTED = 5;
 const NO_VALUES = 'SafePush never shows matched values; do not repeat them in chat either.';
 function isRecord(v) {
@@ -152,6 +153,30 @@ function checkWrite(cwd, file, text, partial) {
     return { decision: 'ask', reason: 'SafePush: possible credential or risky public variable ' + where + ' (heuristic, may be a false positive).\n' +
             list(findings, !partial) + '\n' + advice };
 }
+/** Staged files compared with HEAD, judged as one change set. Errors mean "nothing found": the secret scan above already ran. */
+function stagedWeakening(dir) {
+    try {
+        const root = gitRoot(dir);
+        if (!root)
+            return [];
+        const names = String(gitExec(root, ['diff', '--cached', '--name-status', '--no-renames', '-z'], { encoding: 'utf8' })).split('\0').filter(Boolean);
+        const set = [];
+        for (let i = 0; i + 1 < names.length && set.length < 200; i += 2) {
+            const [status, file] = [names[i], names[i + 1]];
+            if (status !== 'M' && status !== 'A')
+                continue;
+            const before = status === 'M' ? String(gitExec(root, ['show', 'HEAD:' + file], { encoding: 'utf8' })) : '';
+            const after = String(gitExec(root, ['show', ':' + file], { encoding: 'utf8' }));
+            if (before.length > 1_000_000 || after.length > 1_000_000 || after.includes('\0'))
+                continue;
+            set.push({ path: file, before, after });
+        }
+        return reviewChangeSet(set);
+    }
+    catch {
+        return [];
+    }
+}
 const commitPattern = /\bgit\b((?:\s+-(?:C|c)\s+\S+)*)\s+commit\b([^\n]*)/;
 function checkBash(cwd, command) {
     const sensitiveRead = checkSensitiveShellRead(command);
@@ -181,6 +206,12 @@ function checkBash(cwd, command) {
                     'Treat this as unchecked, not clean. Run `safepush scan --staged` locally before committing.' };
         }
         const high = findings.filter(f => f.severity === 'high');
+        if (!high.length && !includesWorktree) {
+            const weaker = stagedWeakening(dir);
+            if (weaker.length)
+                return { decision: 'ask', reason: 'SafePush: the staged changes make things weaker:\n' + weaker.map(r => '- ' + clean(r.file) + ': ' + r.changes.join('; ')).join('\n') + '\n' +
+                        'Agents sometimes change a test or remove a check to make an error go away. Commit only if this is intended; otherwise fix the code and keep the test.' };
+        }
         if (high.length) {
             const files = high.map(f => ({ ...f, title: f.title + ' — ' + clean(f.file) + (f.line ? ':' + f.line : '') }));
             return { decision: 'deny', reason: 'SafePush blocked this commit: ' + high.length + ' high-severity finding(s) in ' + (includesWorktree ? 'files that `-a` would commit' : 'the staged changes') + '.\n' +

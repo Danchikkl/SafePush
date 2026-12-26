@@ -19,6 +19,7 @@ import { evaluateClaudeHook, hookOutput } from './claude-hook.mjs';
 import { gitRoot } from './git.mjs';
 import { outputGuard, promptGuard, sinkGuard } from './guards.mjs';
 import { isPolicyFile, loadPolicy } from './policy.mjs';
+import { downgradeGuard } from './downgrade-guard.mjs';
 
 type Json = Record<string, unknown>;
 const isRecord = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -63,7 +64,9 @@ export function routeClaudeHook(event: unknown, fallbackCwd = process.cwd()): st
       // Checked before policy.mode: even audit mode asks.
       const tamper = policyTamper(tool, input);
       if (tamper) { log('ask', 'policy'); return hookOutput(tamper); }
-      const decision = (policy.guards.sinks ? sinkGuard(tool, input) : null) ?? evaluateClaudeHook(event, cwd);
+      // Secret exfiltration and the write/read/commit checks can deny; weakening security asks.
+      const decision = (policy.guards.sinks ? sinkGuard(tool, input) : null) ?? evaluateClaudeHook(event, cwd)
+        ?? (policy.guards.downgrade ? downgradeGuard(tool, input, cwd) : null);
       if (!decision) return '';
       log(policy.mode === 'audit' ? 'audit' : decision.decision, 'pre-tool');
       if (policy.mode === 'audit') return '';

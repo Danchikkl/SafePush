@@ -5,6 +5,7 @@ import { envIgnoreMissing, finding, isEnvFile, isEnvTemplate, scanContent } from
 import type { Finding, ScanOptions, ScanResult } from './types.mjs';
 import { addEvidence, priorityOrder } from './evidence.mjs';
 import { scanEncoded } from './decode.mjs';
+import { exposedSchemas, scanAppFile, scanSupabaseSql, usesSupabase } from './app-config.mjs';
 import { isAgentConfig, isInstructionFile, scanAgentConfig, scanInstructionFile } from './agent-config.mjs';
 import { applyPolicy, loadPolicy } from './policy.mjs';
 
@@ -40,6 +41,9 @@ export function scan(options: ScanOptions): ScanResult {
   const tracked = repoRoot ? trackedFiles(root) : new Set<string>();
   const findings: Finding[] = [];
   const sources = new Map<string, string[]>();
+  const sqlFiles: { path: string; text: string }[] = [];
+  let packageJson = '';
+  let supabaseConfig = '';
   let filesScanned = 0;
   let skippedLargeOrBinary = 0;
   for (const file of entries) {
@@ -63,7 +67,14 @@ export function scan(options: ScanOptions): ScanResult {
     findings.push(...scanContent(rel, text), ...scanEncoded(rel, text));
     if (isAgentConfig(rel)) findings.push(...scanAgentConfig(rel, text));
     if (isInstructionFile(rel)) findings.push(...scanInstructionFile(rel, text));
+    findings.push(...scanAppFile(rel, text));
+    if (/\.sql$/i.test(rel)) sqlFiles.push({ path: rel, text });
+    if (rel === 'package.json') packageJson = text;
+    if (rel === 'supabase/config.toml') supabaseConfig = text;
   }
+  // Row Level Security is a property of the whole migration history, so it is checked once per
+  // project, and only for full scans: a staged subset would miss the migration that enables it.
+  if (!options.staged && usesSupabase(entries.map(e => e.replaceAll('\\', '/')), packageJson)) findings.push(...scanSupabaseSql(sqlFiles, exposedSchemas(supabaseConfig)));
   // Even if an env file is unchanged, it is still at risk while tracked.
   for (const candidate of tracked) {
     const relativeFile = candidate.replaceAll('\\', '/');

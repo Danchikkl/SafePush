@@ -66,6 +66,7 @@ On Claude Code before v2.1.275, run `/plugin marketplace add Danchikkl/SafePush`
         "hooks": [
           {
             "type": "command",
+            "onFailure": "block",
             "command": "node /ABSOLUTE/PATH/TO/SafePush/dist/cli.mjs hook claude"
           }
         ]
@@ -76,6 +77,8 @@ On Claude Code before v2.1.275, run `/plugin marketplace add Danchikkl/SafePush`
 ```
 
 3. Restart Claude Code, or review the hook with the `/hooks` command.
+
+The bundled PreToolUse command requests `onFailure: "block"` for startup errors and timeouts. Use [Claude Code 2.1.295 or later](https://code.claude.com/docs/en/hooks) for this setting. A missing runtime can interrupt work. This setting has no effect if the plugin is absent or disabled. The Git doctor does not verify Claude Code.
 
 To try it without Claude Code, pipe a synthetic event:
 

@@ -1,7 +1,7 @@
 {
   "name": "@danchikkl/safepush",
-  "version": "0.1.0",
-  "description": "Local secret guardrails for AI coding agents: CLI, Claude Code hook and MCP server. No network, no telemetry.",
+  "version": "0.2.0",
+  "description": "Local secret guardrails for AI coding agents: CLI, Claude Code hook and MCP server. Runs locally, no telemetry.",
   "type": "module",
   "bin": {
     "safepush": "./dist/cli.mjs",

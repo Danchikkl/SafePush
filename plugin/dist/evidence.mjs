@@ -33,6 +33,42 @@ const observations = {
         evidence: { source: 'configuration', summary: 'A project-level agent setting can redirect credentials or run commands before review.' },
         verify: 'Confirm who added the setting and whether it is needed in a shared repository.',
     },
+    SUPABASE_RLS_DISABLED: {
+        evidence: { source: 'configuration', summary: 'The Supabase SQL in the repository creates an exposed table and never enables Row Level Security on it (or disables it).' },
+        verify: 'Open Supabase Dashboard > Table Editor or Advisors > Security: an unprotected table is marked there. The live database can differ from the migrations.',
+    },
+    SUPABASE_POLICY_OPEN: {
+        evidence: { source: 'configuration', summary: 'A Supabase policy for writes uses (true), which matches every row.' },
+        verify: 'Check whether the table holds per-user data. Public read-only tables are often intended; open writes rarely are.',
+    },
+    SUPABASE_DEFINER_EXPOSED: {
+        evidence: { source: 'configuration', summary: 'A SECURITY DEFINER function in an exposed schema keeps the default EXECUTE grant to PUBLIC.' },
+        verify: 'Check Supabase Dashboard > Advisors > Security for anon-executable security definer functions.',
+    },
+    SUPABASE_VIEW_BYPASSES_RLS: {
+        evidence: { source: 'configuration', summary: 'A view in an exposed schema is created without security_invoker.' },
+        verify: 'Supabase Advisors report this as a security definer view. Check whether the view exposes rows users should not see.',
+    },
+    SUPABASE_POLICY_USER_METADATA: {
+        evidence: { source: 'configuration', summary: 'A Row Level Security policy reads user_metadata, which users can edit themselves.' },
+        verify: 'Check what the policy grants; Supabase Advisors also flag policies referencing user_metadata.',
+    },
+    FIREBASE_RULES_OPEN: {
+        evidence: { source: 'configuration', summary: 'Firebase security rules in the repository allow access without any condition.' },
+        verify: 'Compare with the rules deployed in the Firebase console; the repository copy can be outdated.',
+    },
+    STRIPE_WEBHOOK_UNVERIFIED: {
+        evidence: { source: 'heuristic', summary: 'A file handles Stripe event types but contains no signature verification call.' },
+        verify: 'Search the codebase for constructEvent; verification may live in shared middleware.',
+    },
+    PROTECTION_DISABLED: {
+        evidence: { source: 'pattern', summary: 'A setting that turns off a standard protection (TLS verification, CORS restriction, debug off).' },
+        verify: 'Check whether this file runs in production or only in local development or tests.',
+    },
+    SECRET_IN_LOG: {
+        evidence: { source: 'pattern', summary: 'A log statement includes an environment variable with a secret-like name.' },
+        verify: 'Check whether the line prints the value itself or only whether it is set.',
+    },
     HIDDEN_UNICODE: {
         evidence: { source: 'heuristic', summary: 'An agent instruction file contains invisible or bidirectional Unicode characters.' },
         verify: 'Inspect the line with a hex viewer or `cat -v`; legitimate instruction files rarely need these characters.',

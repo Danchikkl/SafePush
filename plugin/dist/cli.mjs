@@ -1,17 +1,23 @@
 #!/usr/bin/env node
 import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync, openSync, closeSync, appendFileSync, fstatSync, lstatSync, realpathSync, constants } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { preCommit } from './precommit.mjs';
+import { doctor } from './doctor.mjs';
 import { gitExec, gitRoot } from './git.mjs';
 import { envIgnoreMissing, redactKnownSecrets } from './rules.mjs';
 import { scan } from './scanner.mjs';
 import { routeClaudeHook } from './hook-router.mjs';
+import { reviewChangeSet, testsWorthALook } from './downgrade-guard.mjs';
 import { toSarif } from './sarif.mjs';
-const VERSION = '0.1.0';
+import { DEFAULT_HISTORY, MAX_HISTORY, disclosureDraft, isRemoteSpec, parseRepoSpec, scanRemote } from './remote-scan.mjs';
+const VERSION = '0.2.0';
 const USAGE = [
     'SafePush v' + VERSION + ' — security guardrails for AI-built apps',
     '',
     'Usage:',
     '  safepush scan [path] [--staged] [--strict] [--json]',
+    '  safepush scan github:owner/repo [--history=N] [--json | --disclosure]',
+    '  safepush doctor [path] [--json]',
     '  safepush init [path] [--hook]',
     '  safepush explain <rule-id>',
     '  safepush hook claude        (reads a Claude Code PreToolUse event on stdin)',
@@ -19,6 +25,7 @@ const USAGE = [
     '',
     'Commands:',
     '  scan       Scan local files without uploading contents',
+    '  doctor     Inspect Git hook setup and test the scanner in a temporary repo',
     '  init       Add .env ignore rules; optionally install a pre-commit hook',
     '  explain    Show recovery guidance',
     '  hook       Opt-in Claude Code hook adapter; see docs/claude-code-hooks.md',
@@ -28,6 +35,20 @@ const USAGE = [
     '  --strict   Exit 1 for medium findings too',
     '  --json     Structured report without secret values',
     '  --hook     With init: install a hook without replacing one',
+    '',
+    'GitHub repositories (the only command that uses the network):',
+    '  github:owner/repo or https://github.com/owner/repo is cloned read-only to a',
+    '  temporary folder; nothing from it is checked out or run. Current code and the',
+    '  last ' + DEFAULT_HISTORY + ' commits are scanned. The repository\'s own suppressions are ignored.',
+    '  --history=N   Commits of history to scan (0-' + MAX_HISTORY + ')',
+    '  --disclosure  Print a private report draft for the owner (no secret values)',
+    '  --high-only   List only high-confidence findings',
+    '  --regressions Replay history: list commits that weakened security',
+    '',
+    'Local branches:',
+    '  safepush scan --diff=main   Changes since main that weaken security (removed',
+    '                              RLS, webhook checks, TLS off, skipped tests…)',
+    '  --all         Also list medium findings in tests, docs and examples',
 ].join('\n');
 const explain = {
     KNOWN_SECRET: 'Possible exposed token. Never test someone else\'s credentials. If yours: revoke/rotate it, replace usages, and inspect Git history. Deleting one line is not enough.',
@@ -96,7 +117,7 @@ function hookLocation(root) {
     const configured = String(gitExec(repoRoot, ['config', '--get', '--default', '', 'core.hooksPath'], { encoding: 'utf8' })).trim();
     if (configured)
         throw new Error('Custom core.hooksPath detected. Install the hook manually.');
-    const gitDir = realpathSync(String(gitExec(repoRoot, ['rev-parse', '--absolute-git-dir'], { encoding: 'utf8' })).trim());
+    const gitDir = realpathSync(String(gitExec(repoRoot, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' })).trim());
     const hookDir = join(gitDir, 'hooks');
     if (existsSync(hookDir) && (lstatSync(hookDir).isSymbolicLink() || !lstatSync(hookDir).isDirectory())) {
         throw new Error('Refusing to write into a symlinked/non-directory Git hooks path.');
@@ -109,17 +130,7 @@ function addHook(path) {
         return;
     }
     mkdirSync(dirname(path), { recursive: true });
-    const hook = [
-        '#!/bin/sh',
-        '# Installed by SafePush. Requires locally installed devDependency.',
-        'if [ ! -x "./node_modules/.bin/safepush" ]; then',
-        '  echo "SafePush: missing local CLI. Run npm install (or remove the hook)." >&2',
-        '  exit 1',
-        'fi',
-        './node_modules/.bin/safepush scan --staged',
-        ''
-    ].join('\n');
-    writeFileSync(path, hook, { mode: 0o755, flag: 'wx' });
+    writeFileSync(path, preCommit, { mode: 0o755, flag: 'wx' });
     chmodSync(path, 0o755);
     console.log('Git pre-commit hook installed; did not replace an existing hook.');
 }
@@ -145,6 +156,152 @@ function runClaudeHook() {
         process.stdout.write(out + '\n');
     return 0;
 }
+function summarizeRemote(r, opts) {
+    console.log('SafePush v' + VERSION + '  ·  github.com/' + r.repo.owner + '/' + r.repo.repo + ' @ ' + r.repo.head.slice(0, 7) +
+        '  ·  ' + r.filesScanned + ' file(s), ' + r.commitsScanned + ' commit(s) scanned' + (r.historyComplete ? ' (full history)' : ''));
+    if (r.skipped)
+        console.log('Skipped ' + r.skipped + ' oversized/binary file(s) or commit(s) (not scanned).');
+    if (!r.findings.length) {
+        console.log('No issues found by current rules. This is NOT a full security audit.');
+        return;
+    }
+    const high = r.findings.filter(f => f.severity === 'high');
+    // HIGH is always listed. MEDIUM in tests/docs/examples is summarised unless --all.
+    const shown = r.findings.filter(f => f.severity === 'high' || (!opts.highOnly && (opts.all || !f.likelyExample)));
+    const folded = opts.highOnly ? [] : r.findings.filter(f => f.severity !== 'high' && f.likelyExample && !opts.all);
+    const hiddenMedium = opts.highOnly ? r.findings.length - high.length : 0;
+    console.log(high.length + ' high, ' + (r.findings.length - high.length) + ' medium finding(s)' +
+        (folded.length ? ' (' + folded.length + ' medium in tests/docs/examples, summarised below)' : '') + ':\n');
+    for (const f of shown) {
+        console.log('[' + f.severity.toUpperCase() + '] ' + f.rule + ' — ' + sanitize(f.file + (f.line ? ':' + f.line : '')) +
+            (f.inHead ? '' : '  (history only, commit ' + f.commit.slice(0, 7) + ')') + (f.likelyExample ? '  (test/docs/example)' : ''));
+        console.log('  ' + f.title);
+        console.log('  ' + sanitize(f.url));
+        if (!f.inHead)
+            console.log('  Removed from the current code, but anyone can still read it in Git history.');
+        console.log('  Fix: ' + f.fix + '\n');
+    }
+    if (folded.length) {
+        const byRule = new Map();
+        for (const f of folded)
+            byRule.set(f.rule, (byRule.get(f.rule) ?? 0) + 1);
+        console.log('Likely examples (medium, in tests/docs/examples): ' + [...byRule].map(([rule, n]) => rule + ' ×' + n).join(', ') + '. Use --all to list them.\n');
+    }
+    if (hiddenMedium)
+        console.log(hiddenMedium + ' medium finding(s) hidden by --high-only.\n');
+    console.log('SafePush never prints matched credential values and never tests them. Do not use credentials you find.');
+}
+function printRegressions(list, commits) {
+    console.log('\nCommits that weakened security (' + list.length + ' change(s) in the last ' + commits + ' commit(s)):\n');
+    if (!list.length) {
+        console.log('  None found by current rules.');
+        return;
+    }
+    for (const r of list) {
+        console.log('- ' + r.date + '  ' + r.commit.slice(0, 7) + (r.agent ? '  [' + r.agent + ']' : '') + '  ' + sanitize(r.file));
+        for (const c of r.changes)
+            console.log('    ' + c);
+        if (r.url)
+            console.log('    ' + sanitize(r.url));
+    }
+    console.log('\nThe SafePush Claude Code hook asks before an agent makes changes like these.');
+}
+function runDiff(root, base, json) {
+    if (!/^[\w./@{}~^-]+$/.test(base) || base.startsWith('-')) {
+        console.error('Invalid --diff base.');
+        return 2;
+    }
+    const repo = gitRoot(root);
+    if (!repo) {
+        console.error('--diff needs a Git repository.');
+        return 2;
+    }
+    const names = String(gitExec(repo, ['diff', '--name-status', '--no-renames', '-z', base, '--'])).split('\0').filter(Boolean);
+    const set = [];
+    for (let i = 0; i + 1 < names.length; i += 2) {
+        const [status, file] = [names[i], names[i + 1]];
+        if (status !== 'M' && status !== 'A')
+            continue;
+        let before = '', after = '';
+        try {
+            if (status === 'M')
+                before = String(gitExec(repo, ['show', base + ':' + file]));
+        }
+        catch {
+            continue;
+        }
+        try {
+            after = readFileSync(join(repo, file), 'utf8');
+        }
+        catch {
+            continue;
+        }
+        if (before.length > 1_000_000 || after.length > 1_000_000 || after.includes('\0'))
+            continue;
+        set.push({ path: file, before, after });
+    }
+    const list = reviewChangeSet(set);
+    const look = testsWorthALook(set);
+    if (json)
+        console.log(JSON.stringify({ base, regressions: list.map(r => ({ file: sanitize(r.file), changes: r.changes })), worthALook: look.map(r => ({ file: sanitize(r.file), changes: r.changes })) }, null, 2));
+    else {
+        console.log('SafePush v' + VERSION + '  ·  changes since ' + base + ' that weaken security: ' + list.length);
+        for (const r of list) {
+            console.log('- ' + sanitize(r.file));
+            for (const c of r.changes)
+                console.log('    ' + c);
+        }
+        if (!list.length)
+            console.log('None found by current rules.');
+        if (look.length) {
+            console.log('\nWorth a look (not counted as a regression): tests changed together with the code they test.');
+            for (const r of look) {
+                console.log('- ' + sanitize(r.file));
+                for (const c of r.changes)
+                    console.log('    ' + c);
+            }
+        }
+    }
+    return list.length ? 1 : 0;
+}
+function runRemote(spec, flags) {
+    const ref = parseRepoSpec(spec);
+    if (!ref) {
+        console.error('Not a GitHub repository: ' + sanitize(spec));
+        console.error('Use one of:\n  safepush scan github:owner/repo\n  safepush scan https://github.com/owner/repo');
+        return 2;
+    }
+    if (flags.includes('--staged')) {
+        console.error('--staged applies to local repositories only.');
+        return 2;
+    }
+    const historyFlag = flags.find(f => f.startsWith('--history='));
+    const history = historyFlag ? Number(historyFlag.slice('--history='.length)) : DEFAULT_HISTORY;
+    if (!Number.isInteger(history) || history < 0 || history > MAX_HISTORY) {
+        console.error('--history must be 0-' + MAX_HISTORY + '.');
+        return 2;
+    }
+    const result = scanRemote(ref, history, { regressions: flags.includes('--regressions') });
+    if (flags.includes('--disclosure')) {
+        const draft = disclosureDraft(result);
+        if (!draft.included) {
+            console.log('Nothing high-confidence to report, so no draft was written.' + (draft.omitted ? ' ' + draft.omitted + ' lower-confidence finding(s): run without --disclosure to review them.' : ''));
+            return 0;
+        }
+        console.log(draft.text.split('\n').map(sanitize).join('\n'));
+        console.error('\n' + draft.included + ' high-confidence finding(s) in the draft' + (draft.omitted ? ', ' + draft.omitted + ' lower-confidence finding(s) left out: check them yourself before mentioning them' : '') + '.');
+        console.error('Send it privately: the repository\'s Security tab > Report a vulnerability, or the contact in its SECURITY.md. Never in a public issue.');
+        return draft.included ? 1 : 0;
+    }
+    if (flags.includes('--json'))
+        console.log(JSON.stringify({ ...result, findings: result.findings.map(f => ({ ...f, file: sanitize(f.file) })) }, null, 2));
+    else {
+        summarizeRemote(result, { all: flags.includes('--all'), highOnly: flags.includes('--high-only') });
+        if (result.regressions)
+            printRegressions(result.regressions, result.commitsScanned);
+    }
+    return result.findings.some(f => f.severity === 'high' || flags.includes('--strict')) ? 1 : 0;
+}
 function main(args) {
     const [command = '--help', ...rest] = args;
     if (command === '--help' || command === '-h' || command === 'help') {
@@ -154,6 +311,14 @@ function main(args) {
     if (command === '--version' || command === '-v') {
         console.log(VERSION);
         return 0;
+    }
+    if (command === 'doctor') {
+        const paths = rest.filter(x => x !== '--json');
+        if (paths.length > 1 || paths.some(x => x.startsWith('-'))) {
+            console.error('Usage: safepush doctor [path] [--json]');
+            return 2;
+        }
+        return doctor(resolve(paths[0] ?? process.cwd()), rest.includes('--json'), VERSION);
     }
     if (command === 'explain') {
         const rule = rest[0]?.toUpperCase();
@@ -175,8 +340,8 @@ function main(args) {
         console.error('Unknown command: ' + command + '\n\n' + USAGE);
         return 2;
     }
-    const knownFlags = new Set(command === 'scan' ? ['--staged', '--strict', '--json', '--sarif'] : ['--hook']);
-    const unknown = rest.filter(x => x.startsWith('--') && !knownFlags.has(x));
+    const knownFlags = new Set(command === 'scan' ? ['--staged', '--strict', '--json', '--sarif', '--disclosure', '--all', '--high-only', '--regressions'] : ['--hook']);
+    const unknown = rest.filter(x => x.startsWith('--') && !knownFlags.has(x) && !(command === 'scan' && (x.startsWith('--history=') || x.startsWith('--diff='))));
     if (unknown.length) {
         console.error('Unknown option: ' + unknown.join(', '));
         return 2;
@@ -184,6 +349,19 @@ function main(args) {
     const paths = rest.filter(x => !x.startsWith('--'));
     if (paths.length > 1) {
         console.error('Provide at most one path.');
+        return 2;
+    }
+    if (command === 'scan' && paths[0] && isRemoteSpec(paths[0]))
+        return runRemote(paths[0], rest);
+    const diffFlag = rest.find(x => x.startsWith('--diff='));
+    if (command === 'scan' && diffFlag)
+        return runDiff(resolve(paths[0] ?? '.'), diffFlag.slice('--diff='.length), rest.includes('--json'));
+    if (rest.includes('--regressions')) {
+        console.error('--regressions applies to GitHub repositories; use --diff=<base> locally.');
+        return 2;
+    }
+    if (rest.includes('--disclosure') || rest.some(x => x.startsWith('--history='))) {
+        console.error('--history and --disclosure apply to GitHub repositories only.');
         return 2;
     }
     const root = resolve(paths[0] ?? process.cwd());
