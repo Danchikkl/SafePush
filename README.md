@@ -10,22 +10,22 @@ Most security tools scan your app *after* the damage. SafePush sits inside Claud
 /plugin install safepush --marketplace Danchikkl/safepush
 ```
 
-Free and local. No account, no API key, no telemetry, no network requests.
+Free and local. No account, no API key, no telemetry. Your code is never uploaded. Only `scan github:…` uses the network, to clone the repository you name.
 
 ---
 
 ## Why this matters: what we found
 
-We replayed the Git history of **39 public Supabase apps** (December 2026, last 300 commits each) through SafePush:
+We replayed the Git history of **37 public Supabase projects** (December 2026, up to 300 recent commits each, 6,814 in total) through SafePush:
 
-- **16 of 39** had commits that made security weaker.
-- **43** such commits in total. **14** were signed by an AI coding agent.
-- The most common: a database policy that lets **anyone, even without signing in, change every row** (23 times).
-- Also found: Edge Function auth turned off (`verify_jwt = false`), TLS certificate checks disabled, Row Level Security removed, views that bypass RLS, and tests skipped instead of fixed.
+- **13 of 37** had at least one commit that made security weaker, **34** commits in total.
+- **12** of those commits, in 4 projects, added a database policy that lets **anyone, even without signing in, change every row**.
+- Also found: Edge Function auth turned off (`verify_jwt = false`), TLS certificate checks disabled, and a view that bypasses Row Level Security.
+- **8** of the 34 commits were signed by an AI coding agent. For the other 26, Git doesn't say whether an agent or a person wrote them.
 
-The SafePush hook would have stopped to ask about each of those changes.
+The Claude Code hook runs these same checks on an edit before it lands.
 
-<sub>Every finding comes from the repository's code and migrations, not from the live database. Several were checked by hand. Affected projects were not named; owners can be told privately.</sub>
+<sub>A small sample, not a survey. Findings come from code and migrations, not live databases, and some may be intentional (`verify_jwt = false` is normal for webhooks). Projects are not named.</sub>
 
 ## What it stops
 
@@ -35,25 +35,27 @@ The SafePush hook would have stopped to ask about each of those changes.
 | Add a policy like `using (true)` for anon, or remove `enable row level security` | **asks you** |
 | Turn off a webhook signature check, JWT check, TLS check or rate limiting | **asks you** |
 | "Fix" a failing test by changing the test: `.skip`, a looser assertion, a test with every assertion removed | **asks you**, naming the test |
-| Read `.env` or print secrets in the terminal | **asks you** |
+| Read a real `.env` file or print it in the terminal | **blocks** |
 | `git commit --no-verify`, or commit a staged high-severity finding | **blocks** |
 
-## Check any project in one line
+## Check any project in a minute
+
+Needs Node.js 22+ and Git. Nothing to install or build:
 
 ```bash
-# Your project
-npx -y @danchikkl/safepush scan .
+git clone https://github.com/Danchikkl/SafePush.git
 
-# Changes on your branch that made security weaker (also works in CI)
-npx -y @danchikkl/safepush scan --diff=main
+# Your project
+node SafePush/plugin/dist/cli.mjs scan /path/to/your-project
+
+# Changes since main that made security weaker (also works in CI)
+node SafePush/plugin/dist/cli.mjs scan /path/to/your-project --diff=main
 
 # A public GitHub repo: current code + commits that weakened it
-npx -y @danchikkl/safepush scan github:owner/repo --regressions
+node SafePush/plugin/dist/cli.mjs scan github:owner/repo --regressions
 ```
 
 Remote scans only read Git objects. **Nothing from the repository is checked out or run.**
-
-<sub>Until the npm package is published, run from source: `git clone https://github.com/Danchikkl/SafePush && cd SafePush && npm ci --ignore-scripts && npm run build && node dist/cli.mjs scan .` (Node.js 22+).</sub>
 
 **If SafePush caught something for you, a ⭐ helps other builders find it.**
 
@@ -61,7 +63,7 @@ Remote scans only read Git objects. **Nothing from the repository is checked out
 
 ## What it checks
 
-- **Secrets:** known token formats (GitHub, OpenAI, Anthropic, Stripe, Slack, AWS, private keys), suspicious `apiKey = "…"` assignments, secrets in `NEXT_PUBLIC_` / `VITE_` / `REACT_APP_` variables, `.env` files that would be committed. Values are never printed.
+- **Secrets:** known token formats (GitHub, GitLab, npm, SendGrid, OpenAI, Anthropic, Stripe, Slack, AWS, private keys), suspicious `apiKey = "…"` assignments, secrets in `NEXT_PUBLIC_` / `VITE_` / `REACT_APP_` variables, `.env` files that would be committed. Values are never printed.
 - **Supabase:** tables without RLS, policies open to everyone (including the classic "Service role can manage …" policy that actually applies to everyone), `SECURITY DEFINER` functions anyone can call, views that bypass RLS, policies trusting `user_metadata`.
 - **Other app settings:** open Firebase rules, Stripe webhooks without signature checks, disabled TLS verification, CORS `*` with credentials, secrets written to logs.
 - **Regressions:** edits and commits that remove a protection, and tests weakened instead of fixed: newly skipped, assertions loosened (`toEqual` → `toBeTruthy`) or all removed. Expected values changed alongside the code are listed by `--diff` as worth a look. See [Test weakening](docs/test-weakening.md).
@@ -77,6 +79,8 @@ Details: [App checks](docs/app-checks.md) · [Scanning GitHub repos](docs/remote
 /plugin marketplace add Danchikkl/SafePush
 /plugin install safepush@safepush
 ```
+
+Use Claude Code 2.1.295 or later: from that version, a SafePush crash or timeout blocks the action instead of letting it through. Older versions run the hook but ignore that setting.
 
 The plugin enables the hook on `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `Read`, `Grep` and `Bash`, and adds a read-only `safepush_scan` MCP tool. It runs the compiled files committed in [`plugin/`](plugin/) with your local Node.js 22+. Review that folder before installing; remove with `/plugin uninstall safepush`.
 </details>
@@ -120,6 +124,7 @@ The experimental GitHub Action scans pull requests and fails on high-severity fi
 | `--regressions` | With a GitHub repo: commits that weakened security |
 | `--json`, `--sarif` | Machine-readable output without secret values |
 | `--strict` | Fail on medium findings too |
+| `doctor [path]` | Check that the Git hook is installed and the scanner works ([limits](docs/v0.2.md)) |
 | `explain <RULE>` | How to fix a finding |
 | `hook claude` | Claude Code hook adapter |
 
@@ -154,4 +159,4 @@ If you find a problem in someone else's project, report it privately (the repo's
 
 False-positive fixes, new regression rules with a clear "how to fix", tests and translations are all welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) and the [good first issues](https://github.com/Danchikkl/SafePush/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).
 
-MIT licensed. Status: v0.1, experimental.
+MIT licensed. Status: v0.2, experimental.

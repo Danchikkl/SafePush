@@ -11,10 +11,9 @@ change and names the tests that got weaker:
 | Strict assertion made loose | `toEqual(42)` → `toBeTruthy()`, `assert x == 3` → `assert x` | always |
 | Expected value changed | `expect(total(100)).toBe(112)` → `toBe(118)` | shown as **worth a look** by `scan --diff` when the same diff also edits non-test code; never blocks or fails |
 
-Why expected values are only a hint: we replayed the history of 39 public projects and found that
+Why expected values are only a hint: replaying about 6,900 commits from public projects showed that
 features change expectations constantly, and tests get deleted or merged during refactors. Flagging
-those buried the real signal. The three checks above found 2 cases in 6,915 commits, both
-worth a second look.
+those buried the real signal.
 
 Only new weakening counts. Existing skips, new test files and conditional skips such as
 `pytest.mark.skipif` are ignored.

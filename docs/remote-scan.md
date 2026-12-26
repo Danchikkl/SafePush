@@ -63,9 +63,8 @@ removed, tests skipped instead of fixed. When the commit author or trailer names
 Like the rest of the remote scan, it only reads Git objects; nothing from the repository runs.
 Docs, plans, lockfiles and vendored code are skipped, and in test files only newly skipped tests count.
 
-On a 39-repository sample of public Supabase projects (December 2026, last 300 commits each),
-16 repositories had 43 such commits; 14 of them were made by a coding agent that signs its commits.
-Each one is a change the hook would have stopped to ask about.
+On a sample of 37 public Supabase projects (December 2026, 6,814 commits), 13 projects had 34 such
+commits. 8 of the 34 were signed by a coding agent; for the rest, Git does not say who wrote them.
 
 ## Local branches: `--diff`
 

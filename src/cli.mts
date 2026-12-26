@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync, openSync, closeSync, appendFileSync, fstatSync, lstatSync, realpathSync, constants } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { preCommit } from './precommit.mjs';
+import { doctor } from './doctor.mjs';
 import { gitExec, gitRoot } from './git.mjs';
 import { envIgnoreMissing, redactKnownSecrets } from './rules.mjs';
 import { scan } from './scanner.mjs';
@@ -10,13 +12,14 @@ import { toSarif } from './sarif.mjs';
 import { DEFAULT_HISTORY, MAX_HISTORY, disclosureDraft, isRemoteSpec, parseRepoSpec, scanRemote, type RemoteScanResult } from './remote-scan.mjs';
 import type { Finding, ScanResult } from './types.mjs';
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 const USAGE = [
   'SafePush v' + VERSION + ' — security guardrails for AI-built apps',
   '',
   'Usage:',
   '  safepush scan [path] [--staged] [--strict] [--json]',
   '  safepush scan github:owner/repo [--history=N] [--json | --disclosure]',
+  '  safepush doctor [path] [--json]',
   '  safepush init [path] [--hook]',
   '  safepush explain <rule-id>',
   '  safepush hook claude        (reads a Claude Code PreToolUse event on stdin)',
@@ -24,6 +27,7 @@ const USAGE = [
   '',
   'Commands:',
   '  scan       Scan local files without uploading contents',
+  '  doctor     Inspect Git hook setup and test the scanner in a temporary repo',
   '  init       Add .env ignore rules; optionally install a pre-commit hook',
   '  explain    Show recovery guidance',
   '  hook       Opt-in Claude Code hook adapter; see docs/claude-code-hooks.md',
@@ -109,7 +113,7 @@ function hookLocation(root: string): string {
   if (!repoRoot) throw new Error('Cannot install Git hook outside a Git repository.');
   const configured = String(gitExec(repoRoot, ['config', '--get', '--default', '', 'core.hooksPath'], {encoding:'utf8'})).trim();
   if (configured) throw new Error('Custom core.hooksPath detected. Install the hook manually.');
-  const gitDir = realpathSync(String(gitExec(repoRoot, ['rev-parse', '--absolute-git-dir'], {encoding:'utf8'})).trim());
+  const gitDir = realpathSync(String(gitExec(repoRoot, ['rev-parse', '--path-format=absolute', '--git-common-dir'], {encoding:'utf8'})).trim());
   const hookDir = join(gitDir, 'hooks');
   if (existsSync(hookDir) && (lstatSync(hookDir).isSymbolicLink() || !lstatSync(hookDir).isDirectory())) {
     throw new Error('Refusing to write into a symlinked/non-directory Git hooks path.');
@@ -122,17 +126,7 @@ function addHook(path: string): void {
     return;
   }
   mkdirSync(dirname(path), {recursive:true});
-  const hook = [
-    '#!/bin/sh',
-    '# Installed by SafePush. Requires locally installed devDependency.',
-    'if [ ! -x "./node_modules/.bin/safepush" ]; then',
-    '  echo "SafePush: missing local CLI. Run npm install (or remove the hook)." >&2',
-    '  exit 1',
-    'fi',
-    './node_modules/.bin/safepush scan --staged',
-    ''
-  ].join('\n');
-  writeFileSync(path, hook, {mode:0o755, flag:'wx'});
+  writeFileSync(path, preCommit, {mode:0o755, flag:'wx'});
   chmodSync(path, 0o755);
   console.log('Git pre-commit hook installed; did not replace an existing hook.');
 }
@@ -250,6 +244,14 @@ function main(args: string[]): number {
   const [command = '--help', ...rest] = args;
   if (command === '--help' || command === '-h' || command === 'help') { console.log(USAGE); return 0; }
   if (command === '--version' || command === '-v') { console.log(VERSION); return 0; }
+  if (command === 'doctor') {
+    const paths = rest.filter(x => x !== '--json');
+    if (paths.length > 1 || paths.some(x => x.startsWith('-'))) {
+      console.error('Usage: safepush doctor [path] [--json]');
+      return 2;
+    }
+    return doctor(resolve(paths[0] ?? process.cwd()), rest.includes('--json'), VERSION);
+  }
   if (command === 'explain') {
     const rule = rest[0]?.toUpperCase();
     if (!rule || !explain[rule]) { console.error('Unknown rule. Choices: ' + Object.keys(explain).join(', ')); return 2; }

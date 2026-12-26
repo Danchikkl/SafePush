@@ -180,3 +180,17 @@ create policy admins on public.notes for update using ((auth.jwt() -> 'user_meta
   assert.equal(by('SUPABASE_VIEW_BYPASSES_RLS')[0].severity, 'high');
   assert.equal(by('SUPABASE_POLICY_USER_METADATA').length, 1);
 });
+
+test('detectDowngrade: words in a policy name and role lists are read correctly', () => {
+  const d = sql => detectDowngrade('supabase/m.sql', '', sql);
+  assert.deepEqual(d('CREATE POLICY "Enable read access for all users" ON public.t FOR SELECT USING (true);'), []);
+  assert.deepEqual(d('create policy s on t for all to authenticated, service_role using (true);').filter(x => /without signing in/.test(x)), []);
+  assert.match(d('create policy "p" on t for all to anon, authenticated using (true);')[0], /without signing in/);
+  assert.match(d('create policy "Service role can manage" on t for all using (true);')[0], /without signing in/);
+});
+
+test('detectDowngrade: RLS removed together with its table is a moved migration, not a downgrade', () => {
+  const sql = 'create table public.t (id int);\nalter table public.t enable row level security;\n';
+  assert.deepEqual(detectDowngrade('supabase/m.sql', sql, '-- moved to schema.sql\n'), []);
+  assert.deepEqual(detectDowngrade('supabase/m.sql', sql, 'create table public.t (id int);\n'), ['removes Row Level Security']);
+});

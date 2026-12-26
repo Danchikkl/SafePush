@@ -26,7 +26,7 @@ const PROTECTIONS = [
 ];
 const WEAKENINGS = [
     [/disable\s+row\s+level\s+security/i, 'disables Row Level Security'],
-    [/\bcreate\s+policy\b(?![^;]*\bto\s+(?:service_role|authenticated)\s*(?:using|with)\b)[^;]*\bfor\s+(?:all|update|delete)\b[^;]*\busing\s*\(\s*true\s*\)/i, 'adds a policy that lets anyone, even without signing in, change every row'],
+    [/\bcreate\s+policy\b(?![^;]*\bto\s+(?:service_role|authenticated)(?:\s*,\s*(?:service_role|authenticated))*\s*(?:using|with)\b)[^;]*\bfor\s+(?:all|update|delete)\b[^;]*\busing\s*\(\s*true\s*\)/i, 'adds a policy that lets anyone, even without signing in, change every row'],
     [/\bcreate\s+policy\b[^;]*\bfor\s+(?:all|update|delete)\b[^;]*\bto\s+authenticated\s+using\s*\(\s*true\s*\)/i, 'adds a policy that lets any signed-in user change every row'],
     [/\ballow\s+[a-z,\s]*\b(?:write|create|update|delete)\b[a-z,\s]*(?::\s*if\s+true)?\s*;/, 'opens Firebase rules for writing'],
     [/"\.write"\s*:\s*(?:true|"true")/, 'opens a Realtime Database path for writing'],
@@ -71,14 +71,22 @@ const NOT_APP_CODE = /\.(?:md|mdx|txt|rst|adoc|lock)$|(?:^|\/)(?:package(?:-lock
 function code(text) {
     return text.split('\n').filter(l => !/^\s*(?:\/\/|#(?!\s*nosec)|--|\*|\/\*)/.test(l)).join('\n');
 }
+const CREATE_TABLE = /\bcreate\s+table\b/i;
+/** A policy's own name is prose: "Enable read access for all users" is not a FOR ALL policy. */
+function blankPolicyNames(text) {
+    return text.replace(/(\bcreate\s+policy\s+)"[^"]*"/gi, '$1"_"');
+}
 export function detectDowngrade(file, rawBefore, rawAfter) {
     if (NOT_APP_CODE.test(file.replace(/\\/g, '/')))
         return [];
     // Test files quote insecure SQL and code on purpose, so only weaker tests count there.
     if (TEST_FILE.test(file))
         return testWeakening(rawBefore, rawAfter);
-    const before = code(rawBefore), after = code(rawAfter);
-    const removed = PROTECTIONS.filter(([re]) => re.test(before) && !re.test(after)).map(([, label]) => 'removes ' + label);
+    const before = blankPolicyNames(code(rawBefore)), after = blankPolicyNames(code(rawAfter));
+    const removed = PROTECTIONS.filter(([re]) => re.test(before) && !re.test(after))
+        // The table went away with its RLS line (a migration moved or squashed): nothing is left unprotected here.
+        .filter(([, label]) => !(label === 'Row Level Security' && CREATE_TABLE.test(before) && !CREATE_TABLE.test(after)))
+        .map(([, label]) => 'removes ' + label);
     const added = WEAKENINGS.filter(([re]) => re.test(after) && !re.test(before)).map(([, label]) => label);
     return [...removed, ...added];
 }

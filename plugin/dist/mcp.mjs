@@ -13,7 +13,7 @@ import { resolve } from 'node:path';
 import { gitExec, gitRoot } from './git.mjs';
 import { redactKnownSecrets } from './rules.mjs';
 import { scan } from './scanner.mjs';
-const SERVER = { name: 'safepush', version: '0.1.0' };
+const SERVER = { name: 'safepush', version: '0.2.0' };
 const MODERN = '2026-07-28';
 const LEGACY = ['2025-11-25', '2025-06-18'];
 const SUPPORTED = [MODERN, ...LEGACY];
