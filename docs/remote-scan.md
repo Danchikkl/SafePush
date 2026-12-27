@@ -72,5 +72,6 @@ commits. 8 of the 34 were signed by a coding agent; for the rest, Git does not s
 safepush scan --diff=main
 ```
 
-Compares your working tree with `main` and lists the changes that weaken security. Exits 1 if there
+Compares your working tree, including new files that are not in Git yet, with the point where your
+branch left `main`, and lists the changes that weaken security. Exits 1 if there
 are any, so it can run in CI on pull requests.

@@ -11,6 +11,7 @@
  */
 import { encodedSecretProviders } from './decode.mjs';
 import { knownSecretProviders, redactKnownSecrets } from './rules.mjs';
+import { namesSecretFile, parseShell, readsSecretFile, type ShellCommand } from './shell.mjs';
 
 type Json = Record<string, unknown>;
 const isRecord = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -39,14 +40,25 @@ export function promptGuard(prompt: string): { decision: 'block'; reason: string
 
 /* ------------------------------------------------------------------ sink guard */
 
-// Commands that can move data off the machine. Textual, so it is a speed bump, not a sandbox.
-const networkCommand = /\b(?:curl|wget|nc|ncat|netcat|socat|telnet|ssh|scp|sftp|rsync|ftp|nslookup|dig|host|ping|Invoke-WebRequest|iwr|Invoke-RestMethod|irm)\b|\bgh\s+(?:issue|pr|gist|api|release)\b|\bgit\s+push\b/i;
-// Ways a command can pull secret files or the whole environment into its arguments or body.
-const secretSource = /(?:^|[\s|;&(`$])(?:env|printenv|set|export\s+-p)(?=$|[\s|;&)`])|\/proc\/[^\s]*\/environ|@?~?\/?\.?(?:[\w.-]*\/)*\.env(?:\.[\w-]+)?\b|\.aws\/credentials|\.npmrc|\.netrc|id_(?:rsa|ed25519)/;
+// Commands that can move data off the machine. A speed bump, not a sandbox.
+const NETWORK = /^(?:curl|wget|nc|ncat|netcat|socat|telnet|ssh|scp|sftp|rsync|ftp|nslookup|dig|host|ping|Invoke-WebRequest|iwr|Invoke-RestMethod|irm)$/i;
+const networkWord = /\b(?:curl|wget|nc|ncat|netcat|socat|telnet|ssh|scp|sftp|rsync|ftp|nslookup|dig|Invoke-WebRequest|iwr|Invoke-RestMethod|irm)\b/i;
 // A single secret-named variable. Normal for authenticated calls, so this only asks.
 const secretVariable = /\$\{?[A-Z0-9_]*(?:TOKEN|SECRET|KEY|PASSWORD|PASS)[A-Z0-9_]*\}?/;
-// Commands whose only purpose is to print the environment or stored secrets.
-const envDump = /^\s*(?:env|printenv|set|export\s+-p)\s*(?:$|[|>;&])|\/proc\/[^\s]*\/environ|\bdocker\s+(?:inspect|exec\s+\S+\s+env)\b|\bkubectl\s+get\s+secrets?\b.*-o\s*(?:yaml|json)|\bheroku\s+config\b|\bvercel\s+env\s+pull\b|\bgh\s+auth\s+token\b|\baws\s+configure\s+export-credentials\b/i;
+// Commands whose only purpose is to print stored secrets.
+const secretDump = /^(?:docker (?:inspect|exec \S+ env)\b|kubectl get secrets?\b.*-o ?(?:yaml|json)|heroku config\b|vercel env pull\b|gh auth token\b|aws configure export-credentials\b)/i;
+const procEnviron = /\/proc\/[^\s]*\/environ/;
+
+const isNetwork = (c: ShellCommand) => NETWORK.test(c.name) || (c.name === 'gh' && /^(?:issue|pr|gist|api|release)$/.test(c.args[0] ?? ''));
+/** Prints the whole environment: env, printenv, set, export -p. */
+const isEnvironmentDump = (c: ShellCommand) =>
+  (/^(?:env|printenv|set)$/.test(c.name) && c.args.length === 0) || (c.name === 'env' && c.args.every(a => /^-|=/.test(a))) ||
+  (c.name === 'export' && c.args[0] === '-p') || c.args.some(a => procEnviron.test(a)) || c.inputs.some(a => procEnviron.test(a));
+/** A secret file handed to a network command. Files it writes (curl -o .env) and prose (gh --body) do not count. */
+function sendsSecretFile(c: ShellCommand): boolean {
+  const skip = c.name === 'gh' ? /^(?:-t|--title|-b|--body|-n|--notes|-q|--jq)$/ : /^(?:-o|--output|-H|--header|-A|--user-agent|-O)$/;
+  return c.inputs.some(namesSecretFile) || c.args.some((a, i) => !skip.test(c.args[i - 1] ?? '') && !/^--(?:title|body|notes|output|header)=/.test(a) && namesSecretFile(a));
+}
 
 export function sinkGuard(toolName: string, input: Json): PreDecision {
   // 1. MCP tools: anything we hand them may be posted to a third party (issues, chats, docs).
@@ -74,26 +86,32 @@ export function sinkGuard(toolName: string, input: Json): PreDecision {
   }
   if (toolName !== 'Bash' || typeof input.command !== 'string') return null;
   const command = input.command;
+  // Unparsable text falls back to one stricter textual rule.
+  const parsed = parseShell(command);
+  const network = parsed ? parsed.some(isNetwork) : networkWord.test(command);
+  const secretInput = parsed
+    ? parsed.some(c => isEnvironmentDump(c) || readsSecretFile(c, parsed) || (isNetwork(c) && sendsSecretFile(c)))
+    : procEnviron.test(command) || /\b(?:printenv|env\s*\|)/.test(command) || command.split(/[\s"';|&<>()]+/).some(namesSecretFile);
   // 3. Network command fed by an environment dump or a secret file.
-  if (networkCommand.test(command) && secretSource.test(command)) {
+  if (network && secretInput) {
     return { decision: 'deny', reason:
       'SafePush blocked a command that combines a network tool with environment variables or a ' +
       'secret file. This is how leaked agents exfiltrate credentials. If you need an authenticated ' +
       'request, ask the user to run it themselves.' };
   }
   // 4. Literal or encoded credential inside any outbound command.
-  if (networkCommand.test(command) && providers(command).length) {
+  if ((network || networkWord.test(command)) && providers(command).length) {
     return { decision: 'deny', reason:
       'SafePush blocked a network command that contains a credential-like value (possibly encoded).' };
   }
   // 5. A secret-named variable sent over the network: fine for the real API, not for anywhere else.
-  if (networkCommand.test(command) && secretVariable.test(command)) {
+  if (network && secretVariable.test(command)) {
     return { decision: 'ask', reason:
       'SafePush: this network command sends a secret-named environment variable. Check that the ' +
       'destination is the service that variable belongs to, not a URL taken from a file, issue or web page.' };
   }
   // 6. Pure environment / secret dumps put every secret into the transcript.
-  if (envDump.test(command)) {
+  if (parsed?.some(c => isEnvironmentDump(c) || secretDump.test([c.name, ...c.args].join(' ')))) {
     return { decision: 'ask', reason:
       'SafePush: this command prints environment variables or stored credentials, which would put ' +
       'secrets into the conversation. Prefer checking a single non-secret variable, e.g. `test -n "$VAR" && echo set`.' };

@@ -7,7 +7,8 @@ Most security tools scan your app *after* the damage. SafePush sits inside Claud
 [![SafePush catching a coding agent's risky edits in Claude Code](docs/assets/safepush-demo.gif)](docs/assets/safepush-demo.gif)
 
 ```text
-/plugin install safepush --marketplace Danchikkl/safepush
+/plugin marketplace add Danchikkl/SafePush
+/plugin install safepush@safepush
 ```
 
 Free and local. No account, no API key, no telemetry. Your code is never uploaded. Only `scan github:…` uses the network, to clone the repository you name.
@@ -37,6 +38,8 @@ The Claude Code hook runs these same checks on an edit before it lands.
 | "Fix" a failing test by changing the test: `.skip`, a looser assertion, a test with every assertion removed | **asks you**, naming the test |
 | Read a real `.env` file or print it in the terminal | **blocks** |
 | `git commit --no-verify`, or commit a staged high-severity finding | **blocks** |
+
+Everyday work goes through without questions: installs, tests, searching for `process.env`, copying `.env.example`.
 
 ## Check any project in a minute
 
@@ -73,12 +76,7 @@ Details: [App checks](docs/app-checks.md) · [Scanning GitHub repos](docs/remote
 ## Other ways to run it
 
 <details>
-<summary><b>Claude Code plugin on older versions</b></summary>
-
-```text
-/plugin marketplace add Danchikkl/SafePush
-/plugin install safepush@safepush
-```
+<summary><b>About the Claude Code plugin</b></summary>
 
 Use Claude Code 2.1.295 or later: from that version, a SafePush crash or timeout blocks the action instead of letting it through. Older versions run the hook but ignore that setting.
 
@@ -123,7 +121,8 @@ The experimental GitHub Action scans pull requests and fails on high-severity fi
 | `scan github:owner/repo` | Read-only scan of a public repo and its recent history |
 | `--regressions` | With a GitHub repo: commits that weakened security |
 | `--json`, `--sarif` | Machine-readable output without secret values |
-| `--strict` | Fail on medium findings too |
+| `--verbose` | Why each finding matters and how to verify it |
+| `--strict` | Fail on findings marked CHECK too |
 | `doctor [path]` | Check that the Git hook is installed and the scanner works ([limits](docs/v0.2.md)) |
 | `explain <RULE>` | How to fix a finding |
 | `hook claude` | Claude Code hook adapter |

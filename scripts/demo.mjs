@@ -2,8 +2,9 @@ import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 const root = mkdtempSync(join(tmpdir(), 'safepush-demo-'));
-const cli = new URL('../dist/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../dist/cli.mjs', import.meta.url));
 function run() {
   const result = spawnSync(process.execPath, [cli, 'scan', root], {encoding:'utf8'});
   console.log(result.stdout);
