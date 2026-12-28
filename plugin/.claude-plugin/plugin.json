@@ -1,7 +1,7 @@
 {
   "name": "safepush",
   "displayName": "SafePush",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Local secret guardrails for coding agents: blocks hardcoded credentials, risky .env handling and secret-leaking commits before they happen. Runs locally, no telemetry.",
   "author": {
     "name": "Danchikkl",

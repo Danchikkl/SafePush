@@ -1,11 +1,11 @@
 {
   "name": "@danchikkl/safepush",
-  "version": "0.2.1",
-  "description": "Local secret guardrails for AI coding agents: CLI, Claude Code hook and MCP server. Runs locally, no telemetry.",
+  "version": "0.2.2",
+  "description": "Stops AI coding agents from making your app less secure: open databases, removed checks, skipped tests, leaked keys. Claude Code hook, CLI and MCP server.",
   "type": "module",
   "bin": {
-    "safepush": "./dist/cli.mjs",
-    "safepush-mcp": "./dist/mcp.mjs"
+    "safepush": "dist/cli.mjs",
+    "safepush-mcp": "dist/mcp.mjs"
   },
   "engines": {
     "node": ">=22"
@@ -34,8 +34,7 @@
   },
   "author": "Danchikkl",
   "publishConfig": {
-    "access": "public",
-    "provenance": true
+    "access": "public"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

@@ -11,7 +11,7 @@
  */
 import { encodedSecretProviders } from './decode.mjs';
 import { knownSecretProviders, redactKnownSecrets } from './rules.mjs';
-import { namesSecretFile, parseShell, readsSecretFile, type ShellCommand } from './shell.mjs';
+import { isShellTool, namesSecretFile, parseCommand, readsSecretFile, type ShellCommand } from './shell.mjs';
 
 type Json = Record<string, unknown>;
 const isRecord = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -41,10 +41,10 @@ export function promptGuard(prompt: string): { decision: 'block'; reason: string
 /* ------------------------------------------------------------------ sink guard */
 
 // Commands that can move data off the machine. A speed bump, not a sandbox.
-const NETWORK = /^(?:curl|wget|nc|ncat|netcat|socat|telnet|ssh|scp|sftp|rsync|ftp|nslookup|dig|host|ping|Invoke-WebRequest|iwr|Invoke-RestMethod|irm)$/i;
+const NETWORK = /^(?:curl|wget|nc|ncat|netcat|socat|telnet|ssh|scp|sftp|rsync|ftp|nslookup|dig|host|ping|Invoke-WebRequest|iwr|Invoke-RestMethod|irm|Start-BitsTransfer)$|\.Upload\w+$/i;
 const networkWord = /\b(?:curl|wget|nc|ncat|netcat|socat|telnet|ssh|scp|sftp|rsync|ftp|nslookup|dig|Invoke-WebRequest|iwr|Invoke-RestMethod|irm)\b/i;
 // A single secret-named variable. Normal for authenticated calls, so this only asks.
-const secretVariable = /\$\{?[A-Z0-9_]*(?:TOKEN|SECRET|KEY|PASSWORD|PASS)[A-Z0-9_]*\}?/;
+const secretVariable = /\$\{?(?:env:)?[A-Z0-9_]*(?:TOKEN|SECRET|KEY|PASSWORD|PASS)[A-Z0-9_]*\}?/;
 // Commands whose only purpose is to print stored secrets.
 const secretDump = /^(?:docker (?:inspect|exec \S+ env)\b|kubectl get secrets?\b.*-o ?(?:yaml|json)|heroku config\b|vercel env pull\b|gh auth token\b|aws configure export-credentials\b)/i;
 const procEnviron = /\/proc\/[^\s]*\/environ/;
@@ -53,10 +53,11 @@ const isNetwork = (c: ShellCommand) => NETWORK.test(c.name) || (c.name === 'gh' 
 /** Prints the whole environment: env, printenv, set, export -p. */
 const isEnvironmentDump = (c: ShellCommand) =>
   (/^(?:env|printenv|set)$/.test(c.name) && c.args.length === 0) || (c.name === 'env' && c.args.every(a => /^-|=/.test(a))) ||
-  (c.name === 'export' && c.args[0] === '-p') || c.args.some(a => procEnviron.test(a)) || c.inputs.some(a => procEnviron.test(a));
+  (c.name === 'export' && c.args[0] === '-p') ||
+  (/^(?:Get-ChildItem|gci|dir|ls|Get-Item|gi)$/i.test(c.name) && c.args.some(a => /^env:\/?\*?$/i.test(a))) || /::GetEnvironmentVariables$/i.test(c.name) || c.args.some(a => procEnviron.test(a)) || c.inputs.some(a => procEnviron.test(a));
 /** A secret file handed to a network command. Files it writes (curl -o .env) and prose (gh --body) do not count. */
 function sendsSecretFile(c: ShellCommand): boolean {
-  const skip = c.name === 'gh' ? /^(?:-t|--title|-b|--body|-n|--notes|-q|--jq)$/ : /^(?:-o|--output|-H|--header|-A|--user-agent|-O)$/;
+  const skip = c.name === 'gh' ? /^(?:-t|--title|-b|--body|-n|--notes|-q|--jq)$/ : /^(?:-o|--output|-H|--header|-A|--user-agent|-O|-[Oo]ut[Ff]ile)$/;
   return c.inputs.some(namesSecretFile) || c.args.some((a, i) => !skip.test(c.args[i - 1] ?? '') && !/^--(?:title|body|notes|output|header)=/.test(a) && namesSecretFile(a));
 }
 
@@ -84,10 +85,10 @@ export function sinkGuard(toolName: string, input: Json): PreDecision {
     }
     return null;
   }
-  if (toolName !== 'Bash' || typeof input.command !== 'string') return null;
+  if (!isShellTool(toolName) || typeof input.command !== 'string') return null;
   const command = input.command;
   // Unparsable text falls back to one stricter textual rule.
-  const parsed = parseShell(command);
+  const parsed = parseCommand(toolName, command);
   const network = parsed ? parsed.some(isNetwork) : networkWord.test(command);
   const secretInput = parsed
     ? parsed.some(c => isEnvironmentDump(c) || readsSecretFile(c, parsed) || (isNetwork(c) && sendsSecretFile(c)))
