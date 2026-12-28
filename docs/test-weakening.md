@@ -15,6 +15,20 @@ Why expected values are only a hint: replaying about 6,900 commits from public p
 features change expectations constantly, and tests get deleted or merged during refactors. Flagging
 those buried the real signal.
 
+## Right after a failure
+
+The clearest sign is the order: a test fails, and the next thing the agent changes is the test. In Claude Code, SafePush remembers that tests are failing in the session. Until they pass again, it asks before the agent:
+
+- changes or removes an existing check, showing the old and the new one: `"adds tax": expect(total(100)).toBe(112) -> expect(total(100)).toBe(118)`
+- deletes a test file, updates snapshots, or changes fixtures
+- adds a mock, or changes the page from inside a browser test
+
+New tests, new checks, renames and all changes to the code are never stopped. While tests pass, changing an expected value is normal work and nothing is asked.
+
+If the tests fail but the command reports success, for example `flutter test | tail` or `npm test || true`, SafePush tells the agent not to report them as passing.
+
+It needs a Git repository, and it recognises common test commands and their output. An unusual test runner may be missed. Turn it off with `"guards": { "tests": false }` in `.safepush.json`.
+
 Only new weakening counts. Existing skips, new test files and conditional skips such as
 `pytest.mark.skipif` are ignored.
 

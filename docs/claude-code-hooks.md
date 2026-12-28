@@ -54,6 +54,12 @@ On Claude Code before v2.1.275, run `/plugin marketplace add Danchikkl/SafePush`
     "UserPromptSubmit": [
       { "hooks": [{ "type": "command", "command": "node /ABSOLUTE/PATH/TO/SafePush/dist/cli.mjs hook claude" }] }
     ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [{ "type": "command", "command": "node /ABSOLUTE/PATH/TO/SafePush/dist/cli.mjs hook claude" }]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "Read|Grep|Bash|PowerShell|WebFetch|mcp__.*",

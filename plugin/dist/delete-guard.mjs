@@ -10,11 +10,8 @@
  * pass. So does a variable that is set, defaulted, required or checked in the same text. Textual, not
  * a sandbox: deletions from Python or other programs are not seen.
  */
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { isAbsolute, resolve } from 'node:path';
+import { editedFile } from './edit.mjs';
 import { isShellTool, parsePowerShell, parseShell } from './shell.mjs';
-const isRecord = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
-const MAX_BYTES = 1_000_000;
 const SYSTEM = 'bin|boot|dev|etc|home|lib|lib64|opt|proc|root|run|sbin|srv|sys|usr|usr/local|var|Users|System|Library|Applications|mnt|mnt/[a-z]|Volumes';
 /** A whole disk, home folder or system folder, with or without a trailing slash or /*. */
 const ROOT = new RegExp('^(?:/|/?(?:/(?:' + SYSTEM + '))|~|\\$\\{?HOME\\}?|\\$\\{?env:(?:USERPROFILE|SystemDrive|SystemRoot|HOMEDRIVE)\\}?|/(?:home|Users)/[^/*$]+|[A-Za-z]:|[A-Za-z]:/(?:Users(?:/[^/*$]+)?|Windows|Program Files(?: \\(x86\\))?))/?$', 'i');
@@ -125,29 +122,10 @@ export function deleteGuard(tool, input, cwd) {
         const worst = found.find(d => d.kind === 'root') ?? found[0];
         return worst ? explain(worst, 'this command', tool === 'PowerShell') : null;
     }
-    if (!['Write', 'Edit', 'MultiEdit'].includes(tool) || typeof input.file_path !== 'string')
+    const change = editedFile(tool, input, cwd);
+    if (!change)
         return null;
-    const file = input.file_path;
-    let before = '';
-    try {
-        const full = isAbsolute(file) ? file : resolve(cwd, file);
-        if (existsSync(full) && statSync(full).isFile() && statSync(full).size <= MAX_BYTES)
-            before = readFileSync(full, 'utf8');
-    }
-    catch { /* a new or unreadable file */ }
-    let after = before;
-    if (tool === 'Write')
-        after = typeof input.content === 'string' ? input.content : '';
-    else
-        for (const e of Array.isArray(input.edits) ? input.edits.filter(isRecord) : [input]) {
-            const from = String(e.old_string ?? ''), to = String(e.new_string ?? '');
-            if (from && after.includes(from))
-                after = e.replace_all === true ? after.split(from).join(to) : after.replace(from, () => to);
-            else
-                after += '\n' + to;
-        }
-    if (after.length > MAX_BYTES)
-        return null;
+    const { file, before, after } = change;
     const kind = scriptKind(file, after);
     if (!kind)
         return null;
