@@ -15,9 +15,9 @@ export const TEST_FILE = /(?:^|[\\/])(?:tests?|__tests__|spec|specs|e2e)[\\/]|\.
 
 const TEST_DECL = /\b(?:it|test|describe|context)(?:\.(?:skip|only|todo|each\([^)]*\)))?\s*\(\s*(['"`])((?:\\.|(?!\1).)*)\1|\bx(?:it|test|describe)\s*\(\s*(['"`])((?:\\.|(?!\3).)*)\3|^\s*(?:async\s+)?def\s+(test_\w+)|^\s*func\s+(Test\w+)/;
 const SKIP = /\b(?:it|test|describe)\.(?:skip|only)\s*\(|\bx(?:it|describe|test)\s*\(|@pytest\.mark\.skip(?!if)|\bpytest\.skip\s*\(|\bt\.Skip(?:Now)?\s*\(|@unittest\.skip|@Disabled\b|\b(?:it|test)\.todo\s*\(/;
-const ASSERT = /\bexpect\s*\(|\bassert\w*\s*[(\s]|\bself\.assert\w+\s*\(|\bt\.(?:Error|Fatal)f?\s*\(|\brequire\.\w+\s*\(|\bshould\.\w+/;
-const LOOSE = /\.(?:toBeTruthy|toBeDefined|toBeFalsy|not\.toBeNull|not\.toBeUndefined|toBeInstanceOf|toHaveBeenCalled)\s*\(\s*\)|\bassert\s+\w[\w.]*\s*$|\bassert(?:IsNotNone|True)\s*\(\s*[\w.]+\s*\)|\.toBeGreaterThan(?:OrEqual)?\s*\(\s*0\s*\)/;
-const STRICT = /\.(?:toBe|toEqual|toStrictEqual|toMatchObject|toHaveLength|toContain|toThrow|toMatch|toHaveBeenCalledWith|toHaveBeenCalledTimes)\s*\(\s*[^)\s]|\bassert(?:Equal|Equals|In|Raises|Is)\s*\(|\bassert\b[^\n]*(?:==|!=|\bin\b|\bis\b)/;
+const ASSERT = /\bexpect\s*\(|\bassert\w*(?:\.\w+)*\s*[(\s]|\bself\.assert\w+\s*\(|\bt\.(?:Error|Fatal)f?\s*\(|\brequire\.\w+\s*\(|\bshould\.\w+/;
+const LOOSE = /\.(?:toBeTruthy|toBeDefined|toBeFalsy|not\.toBeNull|not\.toBeUndefined|toBeInstanceOf|toHaveBeenCalled)\s*\(\s*\)|\bassert\s+\w[\w.]*\s*$|\bassert(?:IsNotNone|True)\s*\(\s*[\w.]+\s*\)|\.toBeGreaterThan(?:OrEqual)?\s*\(\s*0\s*\)|\bassert(?:\.ok)?\s*\(\s*[\w.]+(?:\([^()]*\))?\s*\)/;
+const STRICT = /\bassert\.(?:strict\.)?(?:strictEqual|equal|deepEqual|deepStrictEqual|match|throws|rejects|notEqual|notStrictEqual)\s*\(|\.(?:toBe|toEqual|toStrictEqual|toMatchObject|toHaveLength|toContain|toThrow|toMatch|toHaveBeenCalledWith|toHaveBeenCalledTimes)\s*\(\s*[^)\s]|\bassert(?:Equal|Equals|In|Raises|Is)\s*\(|\bassert\b[^\n]*(?:==|!=|\bin\b|\bis\b)/;
 
 type Test = { name: string; asserts: string[]; skipped: boolean; group?: boolean };
 
@@ -44,7 +44,7 @@ function parse(text: string): Map<string, Test> {
     } else if (/\bpytest\.skip\s*\(|\bt\.Skip(?:Now)?\s*\(/.test(line)) {
       current.skipped = true;
     }
-    if (ASSERT.test(line)) current.asserts.push(line.trim());
+    if (ASSERT.test(line) && !/^\s*(?:import|from|export)\b|\brequire\s*\(\s*['"]/.test(line)) current.asserts.push(line.trim());
   }
   return tests;
 }
@@ -78,4 +78,18 @@ export function reviewTests(before: string, after: string, withCodeChange = fals
     }
   }
   return { weaker: out, review };
+}
+
+/** Existing checks that were changed or removed, described for a person. New tests and new checks do not count. */
+export function changedChecks(before: string, after: string): string[] {
+  const old = parse(before), now = parse(after), out: string[] = [];
+  const everywhere = new Set([...now.values()].flatMap(t => t.asserts));
+  for (const [name, was] of old) {
+    const gone = was.asserts.filter(a => !everywhere.has(a));
+    if (!gone.length) continue;
+    const t = now.get(name);
+    const added = t?.asserts.filter(a => !was.asserts.includes(a)) ?? [];
+    out.push(!t ? 'It removes the test ' + quote(name) + '.' : added.length ? quote(name) + ': ' + gone[0] + ' -> ' + added[0] : quote(name) + ' no longer checks: ' + gone[0]);
+  }
+  return out;
 }

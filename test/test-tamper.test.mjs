@@ -79,3 +79,10 @@ test('a test turned into a describe group with its own tests is not "every asser
   assert.deepEqual(testWeakening(before, after), []);
   assert.deepEqual(testWeakening(after, after.replace("describe('rejects", "describe.skip('rejects")), ['skips test "rejects malformed input"']);
 });
+
+test('Node.js assertions: strict to loose, and removed', () => {
+  const t = "test('sum', () => {\n  assert.equal(sum(1, 2), 3);\n});\n";
+  assert.deepEqual(testWeakening(t, t.replace('assert.equal(sum(1, 2), 3)', 'assert.ok(sum(1, 2))')), ['replaces a strict assertion with a loose one in "sum"']);
+  assert.deepEqual(testWeakening(t, t.replace('assert.equal(sum(1, 2), 3)', 'sum(1, 2)')), ['removes every assertion from "sum", so it can no longer fail']);
+  assert.deepEqual(testWeakening(t, t.replace('3)', '3, "adds")')), []);
+});

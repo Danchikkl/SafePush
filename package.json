@@ -1,6 +1,6 @@
 {
   "name": "@danchikkl/safepush",
-  "version": "0.2.3",
+  "version": "0.2.5",
   "description": "Stops AI coding agents from making your app less secure: open databases, removed checks, skipped tests, leaked keys. Claude Code hook, CLI and MCP server.",
   "type": "module",
   "bin": {

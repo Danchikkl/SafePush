@@ -35,3 +35,16 @@ Existing code never triggers it, only the change. Turn it off with `"guards": { 
 | `SUPABASE_DEFINER_EXPOSED` | A `SECURITY DEFINER` function in an exposed schema still has the default `EXECUTE` for everyone, so anyone with the anon key can call it through `/rest/v1/rpc` and it ignores RLS. High when it writes data without checking `auth.uid()`. Trigger functions and functions with `revoke execute … from public, anon` are skipped. |
 | `SUPABASE_VIEW_BYPASSES_RLS` | A view without `security_invoker = true` runs with its owner's rights, so it shows rows RLS would hide. High when it reads a table that has RLS on. |
 | `SUPABASE_POLICY_USER_METADATA` | A policy reads `user_metadata`, which every user can change from the browser (`supabase.auth.updateUser`). Use `app_metadata` or a roles table. |
+
+## Dangerous deletions (Claude Code hook)
+
+`rm -rf "$BUILD_DIR"/*` looks fine and deletes the whole disk when `BUILD_DIR` is empty. SafePush checks commands and also the shell scripts, PowerShell scripts and Makefiles an agent writes, because a script runs later, when nobody is looking at it.
+
+| What | SafePush |
+|---|---|
+| `rm -rf "$DIR"/*`, `Remove-Item -Recurse "$dir\*"`, `rm -rf $(DIR)/*` in a Makefile, with nothing that makes sure the variable has a value | asks, and shows the safe form `"${DIR:?}"/*` |
+| Deleting `/`, `~`, `C:\`, a home folder or a system folder | blocks |
+
+It stays quiet when the variable is set, defaulted, required or checked in the same script, or when the script uses `set -u`. On 2,188 public shell scripts, 508 of them with a recursive `rm`, the final rules raised no questions. The first draft raised 6, which is how the last false alarms were found and removed.
+
+It reads text only: deletions from Python, Node.js or other programs are not seen, and it does not replace backups or running agents in a throwaway machine. Turn it off with `"guards": { "deletes": false }` in `.safepush.json`.

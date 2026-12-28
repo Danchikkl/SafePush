@@ -12,7 +12,9 @@ SafePush checks what Claude Code is about to do, before it happens:
 |---|---|
 | let anyone change your Supabase tables, or remove Row Level Security | asks you |
 | turn off a login (JWT), webhook, TLS or rate-limit check | asks you |
-| skip or loosen a failing test instead of fixing the code | asks you |
+| change, mock or delete a test right after it failed, or skip or loosen a test at any time | asks you |
+| run or write a script with `rm -rf "$DIR"/*`, which wipes the disk when `DIR` is empty | asks you |
+| delete a whole disk, home folder or system folder | blocks |
 | write an API key into your code | blocks |
 | read your `.env` or send it somewhere | blocks |
 | commit with `--no-verify`, or commit a leaked key | blocks |
@@ -35,6 +37,7 @@ Everything runs on your computer, from readable JavaScript in this plugin's `dis
 - **Before a prompt is sent:** checks your message for a pasted key or token, and stops it so that you can remove the key.
 - **Before a tool runs:** checks edits, file reads, searches, Bash and PowerShell commands, web requests and MCP calls against the table above. Before a commit, it checks the staged files.
 - **After a tool runs:** if the result contains a known key format, replaces it with a placeholder before Claude reads it, where Claude Code supports that.
+- **After a test run:** remembers whether tests failed, and tells Claude when failing tests were reported as success because of a pipe or `|| true`.
 - **`safepush_scan` tool:** a read-only scan of the current project that Claude can call.
 
 It runs `git` to read your project and `node` to run itself. It never edits your files.
@@ -43,7 +46,7 @@ It runs `git` to read your project and `node` to run itself. It never edits your
 
 - **Nothing is sent anywhere.** The hooks and the `safepush_scan` tool make no network requests. There is no account and no telemetry.
 - **What it reads:** your message and the content of the action being checked, in memory, only to check it.
-- **What it stores:** a small log inside your repository's `.git/safepush` folder with the time, event, tool name, decision and check name. No prompts, commands, file names or key values. Git never commits that folder, and you can delete it at any time.
+- **What it stores:** a small log inside your repository's `.git/safepush` folder with the time, event, tool name, decision and check name. No prompts, commands, file names or key values. A second small file remembers whether tests are failing in the current session: a time and two hashes, nothing readable. Git never commits that folder, and you can delete it at any time.
 - **Keys are never shown or tested.** Messages name the kind of key and the file, not the value.
 
 The plugin contains no code that uses the network. Scanning public GitHub repositories is a feature of the separate npm package and is not included here.

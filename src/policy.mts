@@ -22,14 +22,14 @@ export interface Policy {
   ignorePaths: string[];
   /** Rules disabled for the whole repository. */
   disabledRules: RuleId[];
-  guards: { prompt: boolean; output: boolean; sinks: boolean; agentConfig: boolean; downgrade: boolean };
+  guards: { prompt: boolean; output: boolean; sinks: boolean; agentConfig: boolean; downgrade: boolean; deletes: boolean; tests: boolean };
 }
 
 export const DEFAULT_POLICY: Policy = {
   mode: 'balanced',
   ignorePaths: [],
   disabledRules: [],
-  guards: { prompt: true, output: true, sinks: true, agentConfig: true, downgrade: true },
+  guards: { prompt: true, output: true, sinks: true, agentConfig: true, downgrade: true, deletes: true, tests: true },
 };
 
 const POLICY_FILE = '.safepush.json';

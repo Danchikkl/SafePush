@@ -20,6 +20,8 @@ import { gitRoot } from './git.mjs';
 import { isShellTool, onlyLooks } from './shell.mjs';
 import { outputGuard, promptGuard, sinkGuard } from './guards.mjs';
 import { isPolicyFile, loadPolicy } from './policy.mjs';
+import { deleteGuard } from './delete-guard.mjs';
+import { recordTestRun, testHonestyGuard } from './test-honesty.mjs';
 import { downgradeGuard } from './downgrade-guard.mjs';
 
 type Json = Record<string, unknown>;
@@ -66,8 +68,10 @@ export function routeClaudeHook(event: unknown, fallbackCwd = process.cwd()): st
       const tamper = policyTamper(tool, input);
       if (tamper) { log('ask', 'policy'); return hookOutput(tamper); }
       // Secret exfiltration and the write/read/commit checks can deny; weakening security asks.
-      const decision = (policy.guards.sinks ? sinkGuard(tool, input) : null) ?? evaluateClaudeHook(event, cwd)
-        ?? (policy.guards.downgrade ? downgradeGuard(tool, input, cwd) : null);
+      const decision = (policy.guards.sinks ? sinkGuard(tool, input) : null)
+        ?? (policy.guards.deletes ? deleteGuard(tool, input, cwd) : null) ?? evaluateClaudeHook(event, cwd)
+        ?? (policy.guards.downgrade ? downgradeGuard(tool, input, cwd) : null)
+        ?? (policy.guards.tests ? testHonestyGuard(tool, input, cwd, repo, String(event.session_id ?? '')) : null);
       if (!decision) return '';
       log(policy.mode === 'audit' ? 'audit' : decision.decision, 'pre-tool');
       if (policy.mode === 'audit') return '';
@@ -75,11 +79,16 @@ export function routeClaudeHook(event: unknown, fallbackCwd = process.cwd()): st
       return hookOutput(policy.mode === 'strict' ? { ...decision, decision: 'deny' } : decision);
     }
     case 'PostToolUse': {
-      if (!policy.guards.output) return '';
-      const replaced = outputGuard(tool, event.tool_response);
-      if (!replaced) return '';
-      log('redact', 'output');
-      return JSON.stringify(replaced); // redaction is not a block, so audit mode still redacts
+      const note = policy.guards.tests ? recordTestRun(event, tool, input, repo, false) : null;
+      const replaced = policy.guards.output ? outputGuard(tool, event.tool_response) : null;
+      if (replaced) log('redact', 'output');
+      const own = replaced && isRecord(replaced.hookSpecificOutput) ? replaced.hookSpecificOutput : null;
+      if (!note) return replaced ? JSON.stringify(replaced) : ''; // redaction is not a block, so audit mode still redacts
+      return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', ...own, additionalContext: [own?.additionalContext, note].filter(Boolean).join('\n') } });
+    }
+    case 'PostToolUseFailure': {
+      if (policy.guards.tests) recordTestRun(event, tool, input, repo, true);
+      return '';
     }
     default:
       return '';
