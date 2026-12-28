@@ -2,7 +2,7 @@
   "name": "safepush",
   "displayName": "SafePush",
   "version": "0.2.2",
-  "description": "Local secret guardrails for coding agents: blocks hardcoded credentials, risky .env handling and secret-leaking commits before they happen. Runs locally, no telemetry.",
+  "description": "Asks you before Claude makes your app less secure: open database policies, disabled security checks, skipped tests. Blocks leaked keys and .env reads. Runs locally, no telemetry.",
   "author": {
     "name": "Danchikkl",
     "url": "https://github.com/Danchikkl"
@@ -10,5 +10,5 @@
   "homepage": "https://github.com/Danchikkl/SafePush",
   "repository": "https://github.com/Danchikkl/SafePush",
   "license": "MIT",
-  "keywords": ["security", "secrets", "guardrails", "hooks", "mcp", "nextjs", "vite"]
+  "keywords": ["security", "secrets", "guardrails", "hooks", "mcp", "supabase", "code-quality"]
 }
