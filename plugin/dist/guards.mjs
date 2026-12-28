@@ -46,7 +46,7 @@ const isEnvironmentDump = (c) => (/^(?:env|printenv|set)$/.test(c.name) && c.arg
     (/^(?:Get-ChildItem|gci|dir|ls|Get-Item|gi)$/i.test(c.name) && c.args.some(a => /^env:\/?\*?$/i.test(a))) || /::GetEnvironmentVariables$/i.test(c.name) || c.args.some(a => procEnviron.test(a)) || c.inputs.some(a => procEnviron.test(a));
 /** A secret file handed to a network command. Files it writes (curl -o .env) and prose (gh --body) do not count. */
 function sendsSecretFile(c) {
-    const skip = c.name === 'gh' ? /^(?:-t|--title|-b|--body|-n|--notes|-q|--jq)$/ : /^(?:-o|--output|-H|--header|-A|--user-agent|-O|-OutFile)$/i;
+    const skip = c.name === 'gh' ? /^(?:-t|--title|-b|--body|-n|--notes|-q|--jq)$/ : /^(?:-o|--output|-H|--header|-A|--user-agent|-O|-[Oo]ut[Ff]ile)$/;
     return c.inputs.some(namesSecretFile) || c.args.some((a, i) => !skip.test(c.args[i - 1] ?? '') && !/^--(?:title|body|notes|output|header)=/.test(a) && namesSecretFile(a));
 }
 export function sinkGuard(toolName, input) {
