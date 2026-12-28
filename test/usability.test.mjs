@@ -78,6 +78,12 @@ test('the plugin ships no network code and says where to scan GitHub repositorie
   assert.equal(r.status, 2); assert.match(r.stderr, /npx -y @danchikkl\/safepush scan github:a\/b/);
   assert.equal(spawnSync(process.execPath, [join(dir, 'cli.mjs'), '--version'], { encoding: 'utf8' }).status, 0);
 });
+test('looking at .safepush.json is fine, changing it asks', () => {
+  for (const c of ['ls -la .safepush.json', 'test -f .safepush.json && echo yes', 'cat .safepush.json 2>/dev/null', 'git diff .safepush.json', 'cat .safepush.json | jq .mode']) assert.equal(bash(c), 'allow', c);
+  for (const c of ['if (Test-Path .safepush.json) { Write-Host "yes" }', 'Get-Content .safepush.json', 'Test-Path .safepush.json; git status']) assert.equal(bash(c, 'PowerShell'), 'allow', c);
+  for (const c of ['echo "{}" > .safepush.json', 'cat x >> .safepush.json', 'rm .safepush.json', 'ls .safepush.json | xargs rm', 'cat x | tee .safepush.json', 'cp x .safepush.json', 'sed -i s/a/b/ .safepush.json', 'git checkout .safepush.json', 'cat .safepush.json && node -e 1', 'echo "$(rm .safepush.json)"', 'echo "// safepush-ignore X -- y" >> a.js', 'cat > .safepush.json <<EOF\n{}\nEOF']) assert.equal(bash(c), 'ask', c);
+  for (const c of ['Set-Content .safepush.json "{}"', 'Get-Item .safepush.json | Remove-Item', '"{}" > .safepush.json', '"{}" | Out-File .safepush.json']) assert.equal(bash(c, 'PowerShell'), 'ask', c);
+});
 test('plugin hooks cover both shell tools', () => {
   const hooks = JSON.parse(readFileSync(new URL('../plugin/hooks/hooks.json', import.meta.url), 'utf8')).hooks;
   for (const event of ['PreToolUse', 'PostToolUse']) assert.match(hooks[event][0].matcher, /\|Bash\|PowerShell\|/);

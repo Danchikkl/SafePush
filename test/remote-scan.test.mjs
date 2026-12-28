@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
-import {mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readdirSync, symlinkSync} from 'node:fs';
+import {execFileSync, spawnSync} from 'node:child_process';
+import {mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {parseRepoSpec, isRemoteSpec, scanBareRepo, disclosureDraft, classifyEnvFile, isLikelyExample, isLocalDevValue} from '../dist/remote-scan.mjs';
@@ -54,11 +54,14 @@ test('a hostile repository: findings are reported, nothing from it runs', () => 
     // pointer; a symlink out of the repo; a submodule entry; a fake hook file in the tree.
     writeFileSync(join(src, '.gitattributes'), '* filter=evil diff=evil\n*.bin filter=lfs diff=lfs merge=lfs -text\n');
     writeFileSync(join(src, 'big.bin'), 'version https://git-lfs.github.com/spec/v1\noid sha256:' + 'a'.repeat(64) + '\nsize 12\n');
-    symlinkSync('/etc/passwd', join(src, 'passwd-link'));
     mkdirSync(join(src, 'hooks'));
     writeFileSync(join(src, 'hooks', 'post-checkout'), '#!/bin/sh\ntouch "' + marker + '"\n', {mode: 0o755});
     writeFileSync(join(src, 'config.js'), 'const k = "' + token() + '";\n');
     git(['add', '-A'], src);
+    // Written straight into Git, so it needs no symlink rights on Windows.
+    writeFileSync(join(base, 'target'), '/etc/passwd');
+    const link = execFileSync('git', ['hash-object', '-w', '--no-filters', join(base, 'target')], {cwd: src, encoding: 'utf8'}).trim();
+    git(['update-index', '--add', '--cacheinfo', '120000,' + link + ',passwd-link'], src);
     git(['update-index', '--add', '--cacheinfo', '160000,' + 'b'.repeat(40) + ',vendor/sub'], src);
     git(['commit', '-qm', 'traps'], src);
 

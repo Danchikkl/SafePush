@@ -2,7 +2,7 @@
 
 SafePush includes a **local, read-only MCP stdio server** so compatible coding agents can call the same scanner as the CLI. No cloud endpoint, accounts, new npm dependencies, telemetry, or credential validation.
 
-**Status:** Experimental, source checkout only; not published to npm. MCP makes a tool available to an agent but **does not guarantee automatic checks**. For deterministic pre-commit checks, also use the opt-in Git hook.
+**Status:** Experimental. Included in the npm package `@danchikkl/safepush` as `safepush-mcp` and in the Claude Code plugin; the steps below run it from source. MCP makes a tool available to an agent but **does not guarantee automatic checks**. For deterministic pre-commit checks, also use the opt-in Git hook.
 
 ## Build
 
