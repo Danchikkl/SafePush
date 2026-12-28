@@ -39,7 +39,7 @@ The Claude Code hook runs these same checks on an edit before it lands.
 | Read a real `.env` file or print it in the terminal | **blocks** |
 | `git commit --no-verify`, or commit a staged high-severity finding | **blocks** |
 
-Everyday work goes through without questions: installs, tests, searching for `process.env`, copying `.env.example`.
+Terminal commands are checked in both Bash and PowerShell. Everyday work goes through without questions: installs, tests, searching for `process.env`, copying `.env.example`.
 
 ## Check any project in a minute
 
@@ -80,7 +80,7 @@ Details: [App checks](docs/app-checks.md) · [Scanning GitHub repos](docs/remote
 
 Use Claude Code 2.1.295 or later: from that version, a SafePush crash or timeout blocks the action instead of letting it through. Older versions run the hook but ignore that setting.
 
-The plugin enables the hook on `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `Read`, `Grep` and `Bash`, and adds a read-only `safepush_scan` MCP tool. It runs the compiled files committed in [`plugin/`](plugin/) with your local Node.js 22+. Review that folder before installing; remove with `/plugin uninstall safepush`.
+The plugin enables the hook on `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `Read`, `Grep`, `Bash` and `PowerShell`, and adds a read-only `safepush_scan` MCP tool. It runs the compiled files committed in [`plugin/`](plugin/) with your local Node.js 22+. Review that folder before installing; remove with `/plugin uninstall safepush`.
 </details>
 
 <details>

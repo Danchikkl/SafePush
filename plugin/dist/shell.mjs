@@ -7,6 +7,78 @@
  * `parseShell` returns null and callers fall back to a stricter textual check.
  */
 import { basename } from 'node:path';
+/** Claude Code tools that run a shell command given in tool_input.command. */
+export const isShellTool = (tool) => tool === 'Bash' || tool === 'PowerShell';
+export const parseCommand = (tool, text) => tool === 'PowerShell' ? parsePowerShell(text) : parseShell(text);
+/**
+ * Rewrites the PowerShell syntax that matters here into what parseShell reads: backslash is a path
+ * separator, backtick is the escape character, braces delimit script blocks, $x = … is an assignment.
+ */
+export function parsePowerShell(text, depth = 0) {
+    if (text.length > 200_000)
+        return null;
+    let out = '', quote = '';
+    for (let i = 0; i < text.length; i++) {
+        const c = text[i], next = text[i + 1] ?? '';
+        if (!quote && c === '@' && (next === '"' || next === "'")) { // here-string
+            const end = text.indexOf('\n' + next + '@', i + 2);
+            if (end < 0)
+                return null;
+            const body = text.slice(i + 2, end).replaceAll('\\', '/');
+            out += "'" + body.replaceAll("'", '"') + "'";
+            if (next === '"')
+                out += (body.match(/\$\([^()]*\)/g) ?? []).map(s => ' ' + s).join('');
+            i = end + 2;
+            continue;
+        }
+        if (quote === "'") {
+            if (c === "'")
+                quote = '';
+            out += c === '\\' ? '/' : c;
+            continue;
+        }
+        if (c === '`') {
+            i++;
+            out += next === '\n' || next === '\r' ? ' ' : next === '"' ? '\\"' : next === '`' || next === '\\' ? '/' : next;
+            continue;
+        }
+        if (c === '\\') {
+            out += '/';
+            continue;
+        }
+        if (quote) {
+            if (c === '"')
+                quote = '';
+            out += c;
+            continue;
+        }
+        if (c === '"' || c === "'") {
+            quote = c;
+            out += c;
+            continue;
+        }
+        if (c === '{' && text[i - 1] !== '$') {
+            out += ';';
+            continue;
+        }
+        if (c === '}' && !/\$\{[\w:]*$/.test(out)) {
+            out += ';';
+            continue;
+        }
+        if (c === '\r')
+            continue;
+        if (c === '$' && /(?:^|[;\n(|&])\s*$/.test(out)) {
+            const assign = /^\$(?:\w+:)?(\w+)\s*\+?=(?!=)\s*/.exec(text.slice(i, i + 200));
+            if (assign) {
+                out += /["'@]/.test(text[i + assign[0].length] ?? '') ? assign[1] + '=' : '';
+                i += assign[0].length - 1;
+                continue;
+            }
+        }
+        out += c;
+    }
+    return parseShell(out, depth);
+}
 const WRAPPERS = new Set(['sudo', 'command', 'exec', 'time', 'nohup', 'nice', 'builtin', 'then', 'do', 'else', 'if', 'while', 'until', '!', '{', 'env', 'xargs']);
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'eval']);
 const MAX_DEPTH = 6;
@@ -18,8 +90,8 @@ export function parseShell(text, depth = 0) {
     let word = '', has = false, redirect = '';
     const pending = [];
     let failed = false;
-    const nested = (inner) => {
-        const sub = parseShell(inner, depth + 1);
+    const nested = (inner, powershell = false) => {
+        const sub = powershell ? parsePowerShell(inner, depth + 1) : parseShell(inner, depth + 1);
         if (!sub)
             failed = true;
         else
@@ -248,6 +320,13 @@ function normalise(words, inputs, heredoc, nested) {
         if (heredoc)
             nested(heredoc);
     }
+    if (/^(?:pwsh|powershell)$/i.test(name)) {
+        const flag = args.findIndex(a => /^-(?:c|command)$/i.test(a));
+        if (flag >= 0)
+            nested(args.slice(flag + 1).join(' '), true);
+    }
+    if (/^cmd$/i.test(name) && /^\/[ck]$/i.test(args[0] ?? ''))
+        nested(args.slice(1).join(' '), true);
     // find … -exec cat {} \;
     const exec = args.findIndex(a => /^-exec(?:dir)?$|^-ok$/.test(a));
     if (name === 'find' && exec >= 0) {
@@ -272,17 +351,36 @@ export function namesSecretFile(word) {
 export function codeNamesSecretFile(code) {
     return [...code.matchAll(/(['"`])((?:\\.|(?!\1).)*)\1/g)].some(m => namesSecretFile(m[2])) || /(?:^|\s)\.env\b/.test(code);
 }
-const READERS = /^(?:cat|bat|less|more|head|tail|cut|sort|uniq|wc|strings|base64|xxd|od|hexdump|source|\.|tar|zip|gzip|openssl|gpg|tee|diff|nl|tac|paste|Get-Content|gc|type)$/i;
+const READERS = /^(?:cat|bat|less|more|head|tail|cut|sort|uniq|wc|strings|base64|xxd|od|hexdump|source|\.|tar|zip|gzip|openssl|gpg|tee|diff|nl|tac|paste|Get-Content|gc|type|Import-Csv|ipcsv|Import-Clixml|Compress-Archive|Format-Hex|Get-FileHash)$/i;
 /** Commands whose first plain argument is a pattern or program, not a file. */
-const PATTERN_FIRST = /^(?:e?grep|fgrep|rg|ag|ack|sed|awk|gawk|jq|yq|Select-String)$/i;
-const COPIERS = /^(?:cp|mv|install)$/;
+const PATTERN_FIRST = /^(?:e?grep|fgrep|rg|ag|ack|sed|awk|gawk|jq|yq|Select-String|sls|findstr)$/i;
+const COPIERS = /^(?:cp|mv|install|copy|move|Copy-Item|cpi|Move-Item|mi|xcopy|robocopy)$/i;
 const INTERPRETERS = /^(?:python[\d.]*|node|deno|bun|perl|ruby|php|tsx|ts-node)$/;
 const GIT_READ = /^(?:show|cat-file|diff|log|blame|grep)$/;
 /** True when one simple command reads or copies a secret file. */
 export function readsSecretFile(c, all) {
     if (c.inputs.some(namesSecretFile))
         return true;
+    // PowerShell parameters: the file read is in -Path; -Destination and -Pattern are not reads.
+    if (c.args.some((a, i) => /^-(?:Path|LiteralPath|InFile)$/i.test(a) && namesSecretFile(c.args[i + 1] ?? ''))
+        && (READERS.test(c.name) || PATTERN_FIRST.test(c.name) || COPIERS.test(c.name)))
+        return true;
+    const named = c.args.findIndex(a => /^-(?:Destination|Pattern|Encoding|Filter|Include|Exclude)$/i.test(a));
+    if (named >= 0 && (COPIERS.test(c.name) || PATTERN_FIRST.test(c.name) || READERS.test(c.name))) {
+        const isPattern = /^-Pattern$/i.test(c.args[named]);
+        const rest = c.args.filter((_, i) => i !== named && i !== named + 1);
+        // With the destination or pattern named, every other plain argument is a file to read.
+        if (/^-Destination$/i.test(c.args[named]) || isPattern)
+            return rest.some(a => !a.startsWith('-') && namesSecretFile(a));
+    }
+    // [IO.File]::ReadAllText(".env"), (New-Object Net.WebClient).UploadFile(url, ".env")
+    if (/(?:::(?:Read|Open|Copy)|\.(?:Upload|ReadAll))\w*$/i.test(c.name))
+        return all.some(x => namesSecretFile(x.name) || (x.name === '' && x.args.some(namesSecretFile)) || (x.args.some(namesSecretFile) && (/\.Upload/i.test(c.name) || !/^[a-z]/i.test(x.name))));
     const plain = c.args.filter(a => !a.startsWith('-'));
+    // Get-ChildItem .env | Get-Content   or   … | ForEach-Object { gc $_ }
+    if ((READERS.test(c.name) || PATTERN_FIRST.test(c.name)) && (plain.length === 0 || plain.some(a => /^\$_/.test(a)))
+        && all.some(x => /^(?:Get-ChildItem|gci|dir|ls|Get-Item|gi|Resolve-Path)$/i.test(x.name) && x.args.some(namesSecretFile)))
+        return true;
     // F=.env; cat "$F"   or   for f in .env; do cat $f; done
     if ((READERS.test(c.name) || PATTERN_FIRST.test(c.name) || COPIERS.test(c.name)) && plain.some(a => /\$\{?[A-Za-z_]/.test(a))
         && all.some(x => (x.name === '' || x.name === 'for') && x.args.some(namesSecretFile)))

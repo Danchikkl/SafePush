@@ -17,6 +17,7 @@ import { isAbsolute } from 'node:path';
 import { audit } from './audit.mjs';
 import { evaluateClaudeHook, hookOutput } from './claude-hook.mjs';
 import { gitRoot } from './git.mjs';
+import { isShellTool } from './shell.mjs';
 import { outputGuard, promptGuard, sinkGuard } from './guards.mjs';
 import { isPolicyFile, loadPolicy } from './policy.mjs';
 import { downgradeGuard } from './downgrade-guard.mjs';
@@ -31,7 +32,7 @@ function policyTamper(tool, input) {
     const text = [input.content, input.new_string, input.new_source,
         ...(Array.isArray(input.edits) ? input.edits.map(e => isRecord(e) ? e.new_string : '') : [])]
         .filter((v) => typeof v === 'string').join('\n');
-    const command = tool === 'Bash' && typeof input.command === 'string' ? input.command : '';
+    const command = isShellTool(tool) && typeof input.command === 'string' ? input.command : '';
     if ((WRITE_TOOLS.has(tool) && /safepush-ignore/.test(text)) || /safepush-ignore|\.safepush\.json/.test(command)) {
         return { decision: 'ask', reason: 'SafePush: the agent wants to add a safepush-ignore suppression or edit SafePush policy. Approve only if you asked to silence this finding.' };
     }

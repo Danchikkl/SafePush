@@ -14,7 +14,7 @@ import { gitExec, gitRoot } from './git.mjs';
 import { redactKnownSecrets } from './rules.mjs';
 import { scan } from './scanner.mjs';
 
-const SERVER = { name: 'safepush', version: '0.2.1' };
+const SERVER = { name: 'safepush', version: '0.2.2' };
 const MODERN = '2026-07-28';
 const LEGACY = ['2025-11-25', '2025-06-18'];
 const SUPPORTED = [MODERN, ...LEGACY];

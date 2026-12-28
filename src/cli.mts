@@ -14,7 +14,7 @@ import { bold, clean, counts, cyan, dim, header, plural, red, renderFindings, ye
 import { DEFAULT_HISTORY, MAX_HISTORY, disclosureDraft, isRemoteSpec, parseRepoSpec, scanRemote, type RemoteScanResult } from './remote-scan.mjs';
 import type { Finding, ScanResult } from './types.mjs';
 
-const VERSION = '0.2.1';
+const VERSION = '0.2.2';
 const USAGE = [
   'SafePush ' + VERSION + ' — stops AI coding agents from making your app less secure',
   '',

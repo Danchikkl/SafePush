@@ -18,7 +18,7 @@ import { gitExec, gitRoot } from './git.mjs';
 import { isEnvFile, isEnvTemplate, redactKnownSecrets, scanContent } from './rules.mjs';
 import { scan } from './scanner.mjs';
 import { reviewChangeSet } from './downgrade-guard.mjs';
-import { namesSecretFile, parseShell, readsSecretFile } from './shell.mjs';
+import { isShellTool, namesSecretFile, parseCommand, readsSecretFile } from './shell.mjs';
 const MAX_LISTED = 5;
 const NO_VALUES = 'SafePush never shows matched values; do not repeat them in chat either.';
 function isRecord(v) {
@@ -61,11 +61,11 @@ function checkSensitiveRead(tool, cwd, input) {
     }
     return null;
 }
-function checkSensitiveShellRead(command) {
-    const parsed = parseShell(command);
+function checkSensitiveShellRead(tool, command) {
+    const parsed = parseCommand(tool, command);
     // Unparsable text gets the stricter check: any reading tool plus any secret file name.
     const risky = parsed ? parsed.some(c => readsSecretFile(c, parsed))
-        : command.split(/[\s"';|&<>()]+/).some(namesSecretFile) && /\b(?:cat|less|more|head|tail|sed|awk|e?grep|rg|cut|strings|base64|xxd|od|source|cp|mv|tar|zip|python[\d.]*|node|perl|ruby|php|jq|yq)\b/i.test(command);
+        : command.split(/[\s"';|&<>()]+/).some(namesSecretFile) && /\b(?:cat|less|more|head|tail|sed|awk|e?grep|rg|cut|strings|base64|xxd|od|source|cp|mv|tar|zip|python[\d.]*|node|perl|ruby|php|jq|yq|gc|type|Get-Content|Select-String|Copy-Item)\b/i.test(command);
     if (!risky)
         return null;
     return { decision: 'deny', reason: 'SafePush blocked a shell command that may read or copy a secret file. Use an approved secret broker or a tool that returns only the required operation result. This check is textual and cannot detect indirect reads through arbitrary scripts.' };
@@ -172,9 +172,9 @@ function stagedWeakening(dir) {
         return [];
     }
 }
-const commitPattern = /\bgit\b((?:\s+-(?:C|c)\s+\S+)*)\s+commit\b([^\n]*)/;
-function checkBash(cwd, command) {
-    const sensitiveRead = checkSensitiveShellRead(command);
+const commitPattern = /\bgit(?:\.exe)?\b["']?((?:\s+-(?:C|c)\s+\S+)*)\s+commit\b([^\n]*)/;
+function checkShell(tool, cwd, command) {
+    const sensitiveRead = checkSensitiveShellRead(tool, command);
     if (sensitiveRead)
         return sensitiveRead;
     for (const segment of command.split(/&&|\|\||[;|\n]/)) {
@@ -231,9 +231,9 @@ export function evaluateClaudeHook(event, fallbackCwd = process.cwd()) {
         return null;
     const cwdValue = str(event.cwd);
     const cwd = cwdValue && isAbsolute(cwdValue) ? cwdValue : fallbackCwd;
-    if (tool === 'Bash') {
+    if (isShellTool(tool)) {
         const command = str(input.command);
-        return command ? checkBash(cwd, command) : null;
+        return command ? checkShell(tool, cwd, command) : null;
     }
     const sensitiveRead = checkSensitiveRead(tool, cwd, input);
     if (sensitiveRead)

@@ -56,13 +56,13 @@ On Claude Code before v2.1.275, run `/plugin marketplace add Danchikkl/SafePush`
     ],
     "PostToolUse": [
       {
-        "matcher": "Read|Grep|Bash|WebFetch|mcp__.*",
+        "matcher": "Read|Grep|Bash|PowerShell|WebFetch|mcp__.*",
         "hooks": [{ "type": "command", "command": "node /ABSOLUTE/PATH/TO/SafePush/dist/cli.mjs hook claude" }]
       }
     ],
     "PreToolUse": [
       {
-        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|Read|Grep|WebFetch|WebSearch|mcp__.*",
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell|Read|Grep|WebFetch|WebSearch|mcp__.*",
         "hooks": [
           {
             "type": "command",
