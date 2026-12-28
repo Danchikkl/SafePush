@@ -15,7 +15,7 @@ import type { RemoteScanResult } from './remote-scan.mjs';
 import { DEFAULT_HISTORY, MAX_HISTORY, isRemoteSpec, parseRepoSpec } from './remote-spec.mjs';
 import type { Finding, ScanResult } from './types.mjs';
 
-const VERSION = '0.2.3';
+const VERSION = '0.2.4';
 const USAGE = [
   'SafePush ' + VERSION + ' — stops AI coding agents from making your app less secure',
   '',

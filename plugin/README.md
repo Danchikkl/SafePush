@@ -13,6 +13,8 @@ SafePush checks what Claude Code is about to do, before it happens:
 | let anyone change your Supabase tables, or remove Row Level Security | asks you |
 | turn off a login (JWT), webhook, TLS or rate-limit check | asks you |
 | skip or loosen a failing test instead of fixing the code | asks you |
+| run or write a script with `rm -rf "$DIR"/*`, which wipes the disk when `DIR` is empty | asks you |
+| delete a whole disk, home folder or system folder | blocks |
 | write an API key into your code | blocks |
 | read your `.env` or send it somewhere | blocks |
 | commit with `--no-verify`, or commit a leaked key | blocks |

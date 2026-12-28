@@ -36,6 +36,7 @@ Free, open source and local. No account, no telemetry, your code is never upload
 | 🔓 lets anyone change your Supabase tables, or removes Row Level Security | asks you |
 | 🧯 turns off a login (JWT), webhook, TLS or rate-limit check | asks you |
 | 🧪 skips or loosens a failing test instead of fixing the code | asks you |
+| 🗑️ writes `rm -rf "$DIR"/*`, which wipes the disk when `DIR` is empty | asks you |
 | 🔑 writes an API key into your code | blocks |
 | 📄 reads your `.env` or sends it somewhere | blocks |
 | 🚪 commits with `--no-verify` to get around checks | blocks |

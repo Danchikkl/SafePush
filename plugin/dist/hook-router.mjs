@@ -20,6 +20,7 @@ import { gitRoot } from './git.mjs';
 import { isShellTool, onlyLooks } from './shell.mjs';
 import { outputGuard, promptGuard, sinkGuard } from './guards.mjs';
 import { isPolicyFile, loadPolicy } from './policy.mjs';
+import { deleteGuard } from './delete-guard.mjs';
 import { downgradeGuard } from './downgrade-guard.mjs';
 const isRecord = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
@@ -66,7 +67,8 @@ export function routeClaudeHook(event, fallbackCwd = process.cwd()) {
                 return hookOutput(tamper);
             }
             // Secret exfiltration and the write/read/commit checks can deny; weakening security asks.
-            const decision = (policy.guards.sinks ? sinkGuard(tool, input) : null) ?? evaluateClaudeHook(event, cwd)
+            const decision = (policy.guards.sinks ? sinkGuard(tool, input) : null)
+                ?? (policy.guards.deletes ? deleteGuard(tool, input, cwd) : null) ?? evaluateClaudeHook(event, cwd)
                 ?? (policy.guards.downgrade ? downgradeGuard(tool, input, cwd) : null);
             if (!decision)
                 return '';
