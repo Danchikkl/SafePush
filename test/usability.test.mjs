@@ -138,3 +138,12 @@ test('every rule has an explanation', () => {
   for (const id of ruleIds) assert.ok(explainRule(id).length > 60, id);
   assert.equal(explainRule('toString'), null);
 });
+
+test('safepush-review is instructions only: no hooks, servers, scripts or tool grants', () => {
+  const root = fileURLToPath(new URL('../plugins/safepush-review/', import.meta.url));
+  const files = readdirSync(root, { recursive: true, withFileTypes: true }).filter(f => f.isFile()).map(f => f.name);
+  assert.deepEqual(files.sort(), ['LICENSE', 'README.md', 'SKILL.md', 'SKILL.md', 'icon.png', 'plugin.json']);
+  const manifest = JSON.parse(readFileSync(join(root, '.claude-plugin/plugin.json'), 'utf8'));
+  for (const key of ['hooks', 'mcpServers', 'lspServers', 'commands']) assert.equal(manifest[key], undefined, key);
+  for (const skill of ['review-changes', 'fix-access-errors']) assert.doesNotMatch(readFileSync(join(root, 'skills', skill, 'SKILL.md'), 'utf8'), /allowed-tools|^\s*!`/m);
+});

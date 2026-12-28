@@ -10,6 +10,11 @@
       "name": "safepush",
       "source": "./plugin",
       "description": "Asks you before Claude makes your app less secure: open database policies, disabled security checks, skipped tests. Blocks leaked keys and .env reads. Runs locally, no telemetry."
+    },
+    {
+      "name": "safepush-review",
+      "source": "./plugins/safepush-review",
+      "description": "Instructions only, no hooks or code: helps Claude find changes that made an app less secure, and fix access errors without opening your data."
     }
   ]
 }

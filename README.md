@@ -101,6 +101,18 @@ Prefer to set the hook up by hand? See [Claude Code hooks](docs/claude-code-hook
 </details>
 
 <details>
+<summary><b>Instructions only: SafePush Review</b></summary>
+
+A second, smaller plugin with no hooks and no code. It helps Claude review changes for weakened security and fix access errors without opening your data. It advises; only the main plugin stops actions.
+
+```text
+/plugin install safepush-review@safepush
+```
+
+See [`plugins/safepush-review`](plugins/safepush-review/).
+</details>
+
+<details>
 <summary><b>Codex and other agents (MCP)</b></summary>
 
 ```bash
