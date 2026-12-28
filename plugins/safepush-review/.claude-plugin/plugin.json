@@ -1,0 +1,14 @@
+{
+  "name": "safepush-review",
+  "displayName": "SafePush Review",
+  "version": "1.0.0",
+  "description": "Finds changes that quietly made your app less secure: open database policies, disabled checks, weakened tests, leaked keys. Also helps Claude fix access errors without opening your data.",
+  "author": {
+    "name": "Danchikkl",
+    "url": "https://github.com/Danchikkl"
+  },
+  "homepage": "https://github.com/Danchikkl/SafePush",
+  "repository": "https://github.com/Danchikkl/SafePush",
+  "license": "MIT",
+  "keywords": ["security", "code-review", "supabase", "firebase", "testing"]
+}
