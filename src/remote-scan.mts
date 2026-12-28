@@ -18,6 +18,8 @@
  * Network: this is the only SafePush command that uses the network (one `git clone`). It never
  * validates or uses any credential it finds.
  */
+import { DEFAULT_HISTORY, MAX_HISTORY, type RepoRef } from './remote-spec.mjs';
+export { DEFAULT_HISTORY, MAX_HISTORY, isRemoteSpec, parseRepoSpec, type RepoRef } from './remote-spec.mjs';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, statSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -30,7 +32,6 @@ import { isAgentConfig, isInstructionFile, scanAgentConfig, scanInstructionFile 
 import { finding, isEnvFile, isEnvTemplate, knownSecretProviders, scanContent } from './rules.mjs';
 import type { Finding } from './types.mjs';
 
-export interface RepoRef { owner: string; repo: string }
 export interface RemoteFinding extends Finding {
   /** Commit where this was seen: HEAD for current code, the adding commit for history. */
   commit: string;
@@ -61,31 +62,12 @@ export interface RemoteScanResult {
   regressions?: Regression[];
 }
 
-export const DEFAULT_HISTORY = 200;
-export const MAX_HISTORY = 2000;
 const MAX_FILE_BYTES = 1_000_000;
 const MAX_FILES = 20_000;
 const MAX_CLONE_BYTES = 1_000_000_000;
 const CLONE_TIMEOUT_MS = 300_000;
 const skipExtensions = /\.(?:png|jpe?g|gif|webp|pdf|zip|gz|7z|mp3|mp4|woff2?|ico|lock)$/i;
 const skipDirectories = /(?:^|\/)(?:node_modules|dist|build|\.next|\.nuxt|\.output|coverage|\.turbo|\.svelte-kit|\.venv|venv|__pycache__)\//;
-
-const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
-const REPO = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/;
-
-/** Accepts `github:owner/repo` and `https://github.com/owner/repo[.git][/]` only. */
-export function parseRepoSpec(spec: string): RepoRef | null {
-  // Forgive common mix-ups: "github:https://github.com/o/r", "github.com/o/r", "www.github.com/o/r".
-  spec = spec.trim().replace(/^github:(?=https:\/\/)/i, '').replace(/^(?:www\.)?github\.com\//i, 'https://github.com/');
-  const m = /^github:([^/\s]+)\/([^/\s]+)$/.exec(spec)
-    ?? /^https:\/\/(?:www\.)?github\.com\/([^/\s?#]+)\/([^/\s?#]+?)(?:\.git)?\/?$/.exec(spec);
-  if (!m) return null;
-  const [owner, repo] = [m[1], m[2].replace(/\.git$/, '')];
-  return OWNER.test(owner) && REPO.test(repo) ? { owner, repo } : null;
-}
-export function isRemoteSpec(arg: string): boolean {
-  return /^github:/.test(arg) || /^(?:https?:\/\/)?(?:www\.)?github\.com\//i.test(arg);
-}
 
 // Everything Git could run on its own is switched off for every call.
 function hardening(emptyDir: string): string[] {

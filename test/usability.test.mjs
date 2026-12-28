@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -67,6 +67,16 @@ test('PowerShell tool: reading or sending secret files is stopped', () => { for 
 test('PowerShell started from Bash is checked too', () => {
   assert.notEqual(bash('powershell.exe -Command "Get-Content .env"'), 'allow');
   assert.equal(bash('powershell.exe -Command "Get-Content README.md"'), 'allow');
+});
+test('the plugin ships no network code and says where to scan GitHub repositories', () => {
+  const dir = fileURLToPath(new URL('../plugin/dist/', import.meta.url));
+  for (const f of readdirSync(dir)) {
+    assert.notEqual(f, 'remote-scan.mjs');
+    assert.doesNotMatch(readFileSync(join(dir, f), 'utf8'), /'clone'|from 'node:(?:https?|net|tls|dgram|dns)'|\bfetch\s*\(\s*['"`h]/, f);
+  }
+  const r = spawnSync(process.execPath, [join(dir, 'cli.mjs'), 'scan', 'github:a/b'], { encoding: 'utf8' });
+  assert.equal(r.status, 2); assert.match(r.stderr, /npx -y @danchikkl\/safepush scan github:a\/b/);
+  assert.equal(spawnSync(process.execPath, [join(dir, 'cli.mjs'), '--version'], { encoding: 'utf8' }).status, 0);
 });
 test('plugin hooks cover both shell tools', () => {
   const hooks = JSON.parse(readFileSync(new URL('../plugin/hooks/hooks.json', import.meta.url), 'utf8')).hooks;

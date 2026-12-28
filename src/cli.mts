@@ -11,10 +11,11 @@ import { reviewChangeSet, testsWorthALook } from './downgrade-guard.mjs';
 import { toSarif } from './sarif.mjs';
 import { explainRule, ruleIds } from './explain.mjs';
 import { bold, clean, counts, cyan, dim, header, plural, red, renderFindings, yellow } from './render.mjs';
-import { DEFAULT_HISTORY, MAX_HISTORY, disclosureDraft, isRemoteSpec, parseRepoSpec, scanRemote, type RemoteScanResult } from './remote-scan.mjs';
+import type { RemoteScanResult } from './remote-scan.mjs';
+import { DEFAULT_HISTORY, MAX_HISTORY, isRemoteSpec, parseRepoSpec } from './remote-spec.mjs';
 import type { Finding, ScanResult } from './types.mjs';
 
-const VERSION = '0.2.2';
+const VERSION = '0.2.3';
 const USAGE = [
   'SafePush ' + VERSION + ' — stops AI coding agents from making your app less secure',
   '',
@@ -191,7 +192,7 @@ function runDiff(root: string, base: string, json: boolean): number {
   }
   return list.length ? 1 : 0;
 }
-function runRemote(spec: string, flags: string[]): number {
+async function runRemote(spec: string, flags: string[]): Promise<number> {
   const ref = parseRepoSpec(spec);
   if (!ref) {
     console.error('Not a GitHub repository: ' + sanitize(spec));
@@ -202,6 +203,13 @@ function runRemote(spec: string, flags: string[]): number {
   const historyFlag = flags.find(f => f.startsWith('--history='));
   const history = historyFlag ? Number(historyFlag.slice('--history='.length)) : DEFAULT_HISTORY;
   if (!Number.isInteger(history) || history < 0 || history > MAX_HISTORY) { console.error('--history must be 0-' + MAX_HISTORY + '.'); return 2; }
+  // The only code that uses the network. Loaded on demand, and left out of the Claude Code plugin.
+  const remote = await import('./remote-scan.mjs').catch((error: unknown) => {
+    if ((error as { code?: string }).code === 'ERR_MODULE_NOT_FOUND') return null;
+    throw error;
+  });
+  if (!remote) { console.error('This copy of SafePush works offline only. To scan a GitHub repository, run:\n  npx -y @danchikkl/safepush scan github:' + ref.owner + '/' + ref.repo); return 2; }
+  const { disclosureDraft, scanRemote } = remote;
   const result = scanRemote(ref, history, { regressions: flags.includes('--regressions') });
   if (flags.includes('--disclosure')) {
     const draft = disclosureDraft(result);
@@ -221,7 +229,7 @@ function runRemote(spec: string, flags: string[]): number {
   }
   return result.findings.some(f => f.severity === 'high' || flags.includes('--strict')) ? 1 : 0;
 }
-function main(args: string[]): number {
+function main(args: string[]): number | Promise<number> {
   const [command = '--help', ...rest] = args;
   if (command === '--help' || command === '-h' || command === 'help') { console.log(USAGE); return 0; }
   if (command === '--version' || command === '-v') { console.log(VERSION); return 0; }
@@ -273,7 +281,7 @@ function main(args: string[]): number {
   } else summarize(result, rest.includes('--verbose'));
   return result.findings.some((f: Finding) => f.severity === 'high' || rest.includes('--strict')) ? 1 : 0;
 }
-try { process.exitCode = main(process.argv.slice(2)); }
+try { process.exitCode = await main(process.argv.slice(2)); }
 catch (error) {
   console.error('SafePush: ' + sanitize(error instanceof Error ? error.message : String(error)));
   process.exitCode = 2;

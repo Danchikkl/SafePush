@@ -46,7 +46,7 @@ It runs `git` to read your project and `node` to run itself. It never edits your
 - **What it stores:** a small log inside your repository's `.git/safepush` folder with the time, event, tool name, decision and check name. No prompts, commands, file names or key values. Git never commits that folder, and you can delete it at any time.
 - **Keys are never shown or tested.** Messages name the kind of key and the file, not the value.
 
-The bundled command-line program can also scan a public GitHub repository when you run `scan github:owner/repo` yourself. That command uses `git clone` to download the repository you name. The hooks never use it.
+The plugin contains no code that uses the network. Scanning public GitHub repositories is a feature of the separate npm package and is not included here.
 
 ## Limits
 
