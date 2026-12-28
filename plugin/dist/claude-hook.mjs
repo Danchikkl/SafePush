@@ -18,6 +18,7 @@ import { gitExec, gitRoot } from './git.mjs';
 import { isEnvFile, isEnvTemplate, redactKnownSecrets, scanContent } from './rules.mjs';
 import { scan } from './scanner.mjs';
 import { reviewChangeSet } from './downgrade-guard.mjs';
+import { namesSecretFile, parseShell, readsSecretFile } from './shell.mjs';
 const MAX_LISTED = 5;
 const NO_VALUES = 'SafePush never shows matched values; do not repeat them in chat either.';
 function isRecord(v) {
@@ -43,13 +44,6 @@ function isSensitiveReadPath(cwd, file) {
     return /^(?:id_(?:rsa|ed25519|ecdsa|dsa)|\.npmrc|\.netrc|\.pypirc|credentials(?:\.json)?|secrets\.json|application_default_credentials\.json)$/.test(name)
         || /\.(?:pem|key|p12|pfx)$/i.test(name);
 }
-function mentionsSensitiveFile(text) {
-    const envNames = [...text.matchAll(/\.env(?:\.[A-Za-z0-9_-]+)?/gi)].map(match => match[0]);
-    if (envNames.some(name => isEnvFile(name) && !isEnvTemplate(name)))
-        return true;
-    return /(?:^|[\/\s"'=])(?:id_(?:rsa|ed25519|ecdsa|dsa)|\.npmrc|\.netrc|\.pypirc|credentials(?:\.json)?|secrets\.json|application_default_credentials\.json)(?=$|[\s"';&|<>\/\\])/i.test(text)
-        || /\.(?:pem|key|p12|pfx)\b/i.test(text);
-}
 function checkSensitiveRead(tool, cwd, input) {
     if (tool === 'Read') {
         const file = str(input.file_path) ?? str(input.notebook_path);
@@ -61,17 +55,18 @@ function checkSensitiveRead(tool, cwd, input) {
     if (tool === 'Grep') {
         const file = str(input.path);
         const glob = str(input.glob);
-        if ((file && isSensitiveReadPath(cwd, file)) || (glob && mentionsSensitiveFile(glob))) {
+        if ((file && isSensitiveReadPath(cwd, file)) || (glob && namesSecretFile(glob))) {
             return { decision: 'deny', reason: 'SafePush blocked a search that directly targets a likely secret file. Search source code or a redacted copy instead; do not expose secret values to the agent.' };
         }
     }
     return null;
 }
 function checkSensitiveShellRead(command) {
-    if (!mentionsSensitiveFile(command))
-        return null;
-    const readsOrCopies = /\b(?:cat|less|more|head|tail|sed|awk|grep|egrep|fgrep|rg|cut|sort|uniq|wc|strings|base64|xxd|od|hexdump|source|cp|mv|install|tar|zip|gzip|python(?:[0-9]+)?|node|perl|ruby|php|jq|yq)\b|\bgit\s+(?:show|cat-file|diff|log)\b|(?:^|[;&|]\s*)\.\s+\S/i;
-    if (!readsOrCopies.test(command))
+    const parsed = parseShell(command);
+    // Unparsable text gets the stricter check: any reading tool plus any secret file name.
+    const risky = parsed ? parsed.some(c => readsSecretFile(c, parsed))
+        : command.split(/[\s"';|&<>()]+/).some(namesSecretFile) && /\b(?:cat|less|more|head|tail|sed|awk|e?grep|rg|cut|strings|base64|xxd|od|source|cp|mv|tar|zip|python[\d.]*|node|perl|ruby|php|jq|yq)\b/i.test(command);
+    if (!risky)
         return null;
     return { decision: 'deny', reason: 'SafePush blocked a shell command that may read or copy a secret file. Use an approved secret broker or a tool that returns only the required operation result. This check is textual and cannot detect indirect reads through arbitrary scripts.' };
 }

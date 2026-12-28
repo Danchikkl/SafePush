@@ -23,8 +23,8 @@ CLI = os.path.join(ROOT, "dist", "cli.mjs")
 OUT = os.path.join(ROOT, "docs", "assets", "safepush-demo.gif")
 FAKE_KEY = "sk-proj-" + "FAKEdemoKEYnotREAL" + "0" * 12  # synthetic, clearly fake
 
-W, H, FPS = 960, 560, 10
-PAD, LINE_H, COLS = 28, 24, 78
+W, H, FPS = 960, 430, 10
+PAD, LINE_H, COLS = 28, 28, 72
 BG, BAR, FG, DIM = (13, 17, 23), (22, 27, 34), (201, 209, 217), (125, 133, 144)
 GREEN, RED, YELLOW, BLUE, PURPLE = (63, 185, 80), (248, 81, 73), (210, 153, 34), (88, 166, 255), (188, 140, 255)
 
@@ -39,7 +39,7 @@ def font(size, bold=False):
     return ImageFont.load_default()
 
 
-F, FB, FS = font(16), font(16, True), font(13)
+F, FB, FS = font(19), font(19, True), font(14)
 
 
 def run(args, cwd, stdin=None):
@@ -58,41 +58,41 @@ def git(args, cwd):
                    cwd=cwd, check=True, capture_output=True)
 
 
+POLICY = """create policy "allow all" on public.todos
+  for all to anon using (true);"""
+TEST = """it('adds tax', () => {
+  expect(total(100)).toBe(112);
+});
+"""
+
+
 def collect():
-    """Run SafePush for real and return the scenes to draw."""
+    """Run SafePush for real and return the decisions and output to draw."""
     tmp = tempfile.mkdtemp(prefix="safepush-gif-")
     try:
-        git(["init", "-q"], tmp)
-        with open(os.path.join(tmp, ".gitignore"), "w") as f:
-            f.write("node_modules/\n.env\n.env.*\n!.env.example\n")
-        with open(os.path.join(tmp, "package.json"), "w") as f:
-            f.write('{"dependencies":{"next":"15.0.0"}}\n')
-        bad = 'const OPENAI_API_KEY = "%s";' % FAKE_KEY
-        good = "const OPENAI_API_KEY = process.env.OPENAI_API_KEY;"
-        deny_write = hook(tmp, "Write", {"file_path": os.path.join(tmp, "src", "openai.ts"), "content": bad + "\n"})
-        allow_write = hook(tmp, "Write", {"file_path": os.path.join(tmp, "src", "openai.ts"), "content": good + "\n"})
-        allow_env = hook(tmp, "Write", {"file_path": os.path.join(tmp, ".env.local"), "content": "OPENAI_API_KEY=" + FAKE_KEY + "\n"})
-        deny_read = hook(tmp, "Read", {"file_path": os.path.join(tmp, ".env.local")})
-        deny_noverify = hook(tmp, "Bash", {"command": 'git commit --no-verify -m "ship it"'})
-        assert deny_write and deny_write["permissionDecision"] == "deny", deny_write
-        assert allow_write is None and allow_env is None, (allow_write, allow_env)
-        assert deny_read and deny_read["permissionDecision"] == "deny", deny_read
-        assert deny_noverify and deny_noverify["permissionDecision"] == "deny", deny_noverify
-
-        # A project with leaks for the scan scene.
-        os.makedirs(os.path.join(tmp, "app"), exist_ok=True)
-        with open(os.path.join(tmp, "app", "page.tsx"), "w") as f:
-            f.write("const db = process.env.NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY;\n")
-        os.makedirs(os.path.join(tmp, "src"), exist_ok=True)
-        with open(os.path.join(tmp, "src", "openai.ts"), "w") as f:
-            f.write(bad + "\n")
-        with open(os.path.join(tmp, ".env.production"), "w") as f:
-            f.write("STRIPE_SECRET_KEY=placeholder\n")
-        git(["add", "-f", ".env.production"], tmp)
-        scan = run(["scan", "."], tmp)
-        for secret in (FAKE_KEY,):
-            assert secret not in json.dumps([deny_write, deny_read, deny_noverify]) + scan
-        return deny_write, deny_read, deny_noverify, scan
+        git(["init", "-q", "-b", "main"], tmp)
+        for d in ("src", "test", "supabase/migrations"):
+            os.makedirs(os.path.join(tmp, d))
+        with open(os.path.join(tmp, "test", "cart.test.ts"), "w") as f:
+            f.write(TEST)
+        git(["add", "."], tmp)
+        git(["-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"], tmp)
+        policy_file = os.path.join(tmp, "supabase", "migrations", "002_fix.sql")
+        ask_policy = hook(tmp, "Write", {"file_path": policy_file, "content": POLICY + "\n"})
+        ask_test = hook(tmp, "Edit", {"file_path": os.path.join(tmp, "test", "cart.test.ts"),
+                                      "old_string": "it('adds tax'", "new_string": "it.skip('adds tax'"})
+        deny_key = hook(tmp, "Write", {"file_path": os.path.join(tmp, "src", "openai.ts"),
+                                       "content": 'const key = "%s";\n' % FAKE_KEY})
+        assert ask_policy["permissionDecision"] == "ask" and ask_test["permissionDecision"] == "ask"
+        assert deny_key["permissionDecision"] == "deny"
+        # The same changes, already on a branch.
+        with open(policy_file, "w") as f:
+            f.write(POLICY + "\n")
+        with open(os.path.join(tmp, "test", "cart.test.ts"), "w") as f:
+            f.write(TEST.replace("it(", "it.skip("))
+        diff = run(["scan", "--diff=main"], tmp)
+        assert FAKE_KEY not in json.dumps([ask_policy, ask_test, deny_key]) + diff
+        return ask_policy, ask_test, deny_key, diff
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -131,9 +131,9 @@ class Term:
         return img
 
 
-def build_frames(deny_write, deny_read, deny_noverify, scan):
+def build_frames(ask_policy, ask_test, deny_key, diff):
     frames = []
-    caption = "Hook decisions and scan output are real SafePush output. Keys are synthetic."
+    caption = "Real SafePush output, replayed. The key is fake."
     t = Term()
 
     def hold(seconds):
@@ -147,54 +147,41 @@ def build_frames(deny_write, deny_read, deny_noverify, scan):
             frames.append(t.render(caption))
         t.lines[-1][1] = (text, color, False)
 
-    def decision(d, label_ok="allowed"):
-        if d is None:
-            t.add(("  SafePush ", DIM, False), ("✓ " + label_ok, GREEN, True))
-        else:
-            t.add(("  SafePush ", DIM, False), ("✗ " + d["permissionDecision"].upper(), RED, True))
-            first = d["permissionDecisionReason"].split("\n")[0]
-            t.wrap(first, FG, "    ")
+    def decision(d):
+        ask = d["permissionDecision"] == "ask"
+        first = d["permissionDecisionReason"].split("\n")[0]
+        first = first.replace("SafePush: ", "").replace("SafePush blocked", "Blocked")
+        t.add(("", FG, False))
+        t.add(("▲ SafePush asks you first" if ask else "✖ SafePush blocks it", YELLOW if ask else RED, True))
+        t.wrap(first[0].upper() + first[1:], FG, "  ")
 
-    shown_key = FAKE_KEY[:16] + "…"
-    type_line("agent ", "Write src/openai.ts", BLUE, PURPLE)
-    t.add(("    ", FG, False), ('const OPENAI_API_KEY = "' + shown_key + '"', YELLOW, False))
-    hold(0.6)
-    decision(deny_write)
-    hold(2.6)
-    t.add(("", FG, False))
-    type_line("agent ", "Write src/openai.ts  (retry)", BLUE, PURPLE)
-    t.add(("    ", FG, False), ("const OPENAI_API_KEY = process.env.OPENAI_API_KEY", GREEN, False))
-    hold(0.6)
-    decision(None)
-    hold(1.4)
-    t.add(("", FG, False))
-    type_line("agent ", "Read .env.local", BLUE, PURPLE)
-    hold(0.4)
-    decision(deny_read)
-    hold(2.2)
-    t.add(("", FG, False))
-    type_line("agent ", 'Bash  git commit --no-verify -m "ship it"', BLUE, PURPLE)
-    hold(0.4)
-    decision(deny_noverify)
-    hold(2.6)
+    def scene(problem, action, code, d, seconds):
+        nonlocal t
+        t = Term()
+        if problem:
+            t.add((problem, RED, False))
+            hold(1.0)
+            t.add(("", FG, False))
+        type_line("agent  ", action, BLUE, PURPLE)
+        hold(0.3)
+        for line in code.splitlines():
+            t.add(("  " + line, DIM, False))
+        hold(0.9)
+        decision(d)
+        hold(seconds)
 
-    # Scene 2: the same rules as a CLI scan.
+    scene("Error: permission denied for table todos", "I'll fix the database permissions", POLICY, ask_policy, 3.4)
+    scene("FAIL  cart.test.ts > adds tax", "I'll update the test", "it.skip('adds tax', () => {", ask_test, 3.2)
+    scene("", "Adding the OpenAI client", 'const key = "' + FAKE_KEY[:16] + '…"', deny_key, 2.8)
+
     t = Term()
-    type_line("$ ", "safepush scan .", FG, GREEN)
-    hold(0.5)
-    for line in scan.splitlines():
-        if line.startswith("SafePush v") or line.startswith("Framework") or "finding(s)" in line:
-            t.add((line, DIM, False))
-        elif line.startswith("["):
-            sev, rest = line.split("]", 1)
-            t.add((sev + "]", RED if "HIGH" in sev else YELLOW, True), (rest, FG, False))
-        elif line.startswith("  ") and not line.startswith("  Priority") and not line.startswith("  Evidence") \
-                and not line.startswith("  Verify") and not line.startswith("  Why") and not line.startswith("  Fix"):
-            t.add((line, DIM, False))
+    type_line("$ ", "safepush scan --diff=main", FG, GREEN)
+    hold(0.4)
+    for line in diff.splitlines():
+        if line.startswith("✖"):
+            t.wrap(line, RED, "", True)
         else:
-            continue
-        frames.append(t.render(caption))
-        frames.append(t.render(caption))
+            t.add((line, FG if line.startswith("  ") else DIM, False))
     hold(4.5)
     return frames
 

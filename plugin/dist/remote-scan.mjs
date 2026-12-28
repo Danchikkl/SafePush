@@ -74,6 +74,14 @@ function git(args, opts) {
     });
     if (p.error)
         throw p.error;
+    if (p.status !== 0 && args[0] === 'clone') {
+        const text = String(p.stderr);
+        if (/could not read Username|not found|terminal prompts disabled|Authentication failed/i.test(text))
+            throw new Error('GitHub has no public repository with that name. Check the spelling; private repositories are not supported.');
+        if (/Could not resolve host|unable to access|timed out|Connection/i.test(text))
+            throw new Error('could not reach GitHub. Check your internet connection and try again.');
+        throw new Error('could not download the repository: ' + (text.split('\n').find(l => /^(?:fatal|error):/.test(l)) ?? 'unknown Git error').slice(0, 200));
+    }
     if (p.status !== 0)
         throw new Error('git ' + args[0] + ' failed: ' + String(p.stderr).split('\n').find(l => l.trim())?.slice(0, 200));
     return p.stdout;

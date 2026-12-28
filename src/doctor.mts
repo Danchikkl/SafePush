@@ -80,10 +80,15 @@ export function doctor(path: string, json: boolean, version: string): number {
   if (root && scanner !== 'passed') next.push('Check Git, temporary directory access and your SafePush installation.');
   const status = ['configured', 'attention', 'inconclusive'][code];
   const report = {version, status, hook, localCli, scanner, hookExecution: 'not_tested', next};
-  console.log(json ? JSON.stringify(report) : [
-    'SafePush ' + version + ' · ' + status,
-    'Pre-commit hook: ' + hook, 'Local CLI: ' + localCli,
-    'Isolated staged scan: ' + scanner, 'Project hook execution: not tested', ...next
+  if (json) { console.log(JSON.stringify(report)); return code; }
+  const mark = (ok: boolean) => ok ? '✔ ' : '✖ ';
+  console.log([
+    'SafePush ' + version + ' · ' + (code === 0 ? 'pre-commit check is ready' : code === 1 ? 'pre-commit check is not set up yet' : 'could not check'),
+    mark(scanner === 'passed') + 'Scanner: ' + (scanner === 'passed' ? 'catches a test key' : scanner.replace('_', ' ')),
+    mark(hook === 'installed') + 'Git pre-commit hook: ' + hook,
+    mark(localCli === 'present') + 'SafePush in this project: ' + localCli,
+    ...(next.length ? ['', 'Next:', ...next.map(n => '  ' + n)] : []),
+    '', 'This checks the Git hook only. For the Claude Code plugin, type /hooks inside Claude Code.',
   ].join('\n'));
   return code;
 }

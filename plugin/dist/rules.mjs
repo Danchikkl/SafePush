@@ -17,12 +17,17 @@ const patterns = [
 // user:password@ inside a connection URL. The password group is checked against placeholders separately.
 const credentialUrl = /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver):\/\/[^\s:@\/'"`]+:([^\s@\/'"`]+)@/gi;
 const defaultUrlPasswords = /^(?:postgres|password|passwd|root|admin|secret|example|changeme|pass|test|guest|mysql|redis)$/i;
+/** Values that say themselves they are not real: sk-your-key-here, AKIAIOSFODNN7EXAMPLE, ghp_xxxxxxxx. */
+const placeholderValue = /example|placeholder|change[_-]?me|replace[_-]?(?:me|with)|dummy|redacted|x{8,}|(?:^|[_-])(?:your|insert)[_-]|[_-]here(?:$|[_-])/i;
+function realMatch(text, pattern) {
+    pattern.lastIndex = 0;
+    return [...text.matchAll(pattern)].some(m => !placeholderValue.test(m[0]));
+}
 /** Provider names of known credential formats present in text. Never returns the values. */
 export function knownSecretProviders(text) {
     const found = [];
     for (const { provider, pattern } of patterns) {
-        pattern.lastIndex = 0;
-        if (pattern.test(text))
+        if (realMatch(text, pattern))
             found.push(provider);
     }
     return found;
@@ -75,8 +80,7 @@ export function scanContent(path, text) {
         const lineNo = index + 1;
         let knownSecretOnLine = false;
         for (const { provider, pattern, severity = 'high' } of patterns) {
-            pattern.lastIndex = 0;
-            if (pattern.test(line)) {
+            if (realMatch(line, pattern)) {
                 knownSecretOnLine = true;
                 findings.push(finding('KNOWN_SECRET', severity, path, lineNo, 'Possible ' + provider, 'A value resembling a credential is present in source code. SafePush does not test whether it works.', 'If real, revoke/rotate it at the provider. Remove it from code; if committed, consider the Git history exposed. Use server-side environment variables.'));
             }
@@ -96,7 +100,7 @@ export function scanContent(path, text) {
         }
         if (!knownSecretOnLine) {
             genericAssignment.lastIndex = 0;
-            const generic = [...line.matchAll(genericAssignment)].find(m => !placeholder.test(m[2]) && new Set(m[2]).size >= 8);
+            const generic = [...line.matchAll(genericAssignment)].find(m => !placeholder.test(m[2]) && !placeholderValue.test(m[2]) && new Set(m[2]).size >= 8);
             if (generic) {
                 findings.push(finding('GENERIC_SECRET_ASSIGNMENT', 'medium', path, lineNo, 'Suspicious hardcoded credential assignment', 'A sensitive variable contains a long literal. This heuristic can produce false positives.', 'If real, revoke it and replace it with a server-side secret.'));
             }

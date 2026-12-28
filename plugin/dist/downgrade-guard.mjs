@@ -136,7 +136,7 @@ export function downgradeGuard(tool, input, cwd) {
     const parts = detectDowngrade(file, change.before, change.after);
     if (!parts.length)
         return null;
-    return { decision: 'ask', reason: 'SafePush: this edit to ' + file.replaceAll('\\', '/').split('/').slice(-3).join('/') + ' ' + parts.join('; ') + '. ' +
+    return { decision: 'ask', reason: 'SafePush: this edit ' + parts.join('; ') + '.\nFile: ' + file.replaceAll('\\', '/').split('/').slice(-3).join('/') + '\n' +
             'Agents sometimes weaken security to make an error or a failing test go away. Approve only if this change is intended; ' +
             'otherwise fix the underlying problem and keep the protection.' };
 }
