@@ -1,6 +1,6 @@
 # Adding SafePush to CI
 
-SafePush is currently a source repository, **not a published GitHub Action or npm package**. Do not copy an unverified Marketplace action that happens to use this name.
+SafePush is published to npm as `@danchikkl/safepush`. It is **not on the GitHub Marketplace**. Do not copy an unverified Marketplace action that happens to use this name.
 
 For a temporary source-based integration, check out the SafePush repository at a trusted, reviewed commit in a separate job, install its development tools, build and execute the CLI against an explicitly authorized project directory.
 

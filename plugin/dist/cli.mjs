@@ -11,8 +11,8 @@ import { reviewChangeSet, testsWorthALook } from './downgrade-guard.mjs';
 import { toSarif } from './sarif.mjs';
 import { explainRule, ruleIds } from './explain.mjs';
 import { bold, clean, counts, cyan, dim, header, plural, red, renderFindings, yellow } from './render.mjs';
-import { DEFAULT_HISTORY, MAX_HISTORY, disclosureDraft, isRemoteSpec, parseRepoSpec, scanRemote } from './remote-scan.mjs';
-const VERSION = '0.2.2';
+import { DEFAULT_HISTORY, MAX_HISTORY, isRemoteSpec, parseRepoSpec } from './remote-spec.mjs';
+const VERSION = '0.2.3';
 const USAGE = [
     'SafePush ' + VERSION + ' — stops AI coding agents from making your app less secure',
     '',
@@ -252,7 +252,7 @@ function runDiff(root, base, json) {
     }
     return list.length ? 1 : 0;
 }
-function runRemote(spec, flags) {
+async function runRemote(spec, flags) {
     const ref = parseRepoSpec(spec);
     if (!ref) {
         console.error('Not a GitHub repository: ' + sanitize(spec));
@@ -269,6 +269,17 @@ function runRemote(spec, flags) {
         console.error('--history must be 0-' + MAX_HISTORY + '.');
         return 2;
     }
+    // The only code that uses the network. Loaded on demand, and left out of the Claude Code plugin.
+    const remote = await import('./remote-scan.mjs').catch((error) => {
+        if (error.code === 'ERR_MODULE_NOT_FOUND')
+            return null;
+        throw error;
+    });
+    if (!remote) {
+        console.error('This copy of SafePush works offline only. To scan a GitHub repository, run:\n  npx -y @danchikkl/safepush scan github:' + ref.owner + '/' + ref.repo);
+        return 2;
+    }
+    const { disclosureDraft, scanRemote } = remote;
     const result = scanRemote(ref, history, { regressions: flags.includes('--regressions') });
     if (flags.includes('--disclosure')) {
         const draft = disclosureDraft(result);
@@ -379,7 +390,7 @@ function main(args) {
     return result.findings.some((f) => f.severity === 'high' || rest.includes('--strict')) ? 1 : 0;
 }
 try {
-    process.exitCode = main(process.argv.slice(2));
+    process.exitCode = await main(process.argv.slice(2));
 }
 catch (error) {
     console.error('SafePush: ' + sanitize(error instanceof Error ? error.message : String(error)));

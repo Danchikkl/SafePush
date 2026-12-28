@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -67,6 +67,22 @@ test('PowerShell tool: reading or sending secret files is stopped', () => { for 
 test('PowerShell started from Bash is checked too', () => {
   assert.notEqual(bash('powershell.exe -Command "Get-Content .env"'), 'allow');
   assert.equal(bash('powershell.exe -Command "Get-Content README.md"'), 'allow');
+});
+test('the plugin ships no network code and says where to scan GitHub repositories', () => {
+  const dir = fileURLToPath(new URL('../plugin/dist/', import.meta.url));
+  for (const f of readdirSync(dir)) {
+    assert.notEqual(f, 'remote-scan.mjs');
+    assert.doesNotMatch(readFileSync(join(dir, f), 'utf8'), /'clone'|from 'node:(?:https?|net|tls|dgram|dns)'|\bfetch\s*\(\s*['"`h]/, f);
+  }
+  const r = spawnSync(process.execPath, [join(dir, 'cli.mjs'), 'scan', 'github:a/b'], { encoding: 'utf8' });
+  assert.equal(r.status, 2); assert.match(r.stderr, /npx -y @danchikkl\/safepush scan github:a\/b/);
+  assert.equal(spawnSync(process.execPath, [join(dir, 'cli.mjs'), '--version'], { encoding: 'utf8' }).status, 0);
+});
+test('looking at .safepush.json is fine, changing it asks', () => {
+  for (const c of ['ls -la .safepush.json', 'test -f .safepush.json && echo yes', 'cat .safepush.json 2>/dev/null', 'git diff .safepush.json', 'cat .safepush.json | jq .mode']) assert.equal(bash(c), 'allow', c);
+  for (const c of ['if (Test-Path .safepush.json) { Write-Host "yes" }', 'Get-Content .safepush.json', 'Test-Path .safepush.json; git status']) assert.equal(bash(c, 'PowerShell'), 'allow', c);
+  for (const c of ['echo "{}" > .safepush.json', 'cat x >> .safepush.json', 'rm .safepush.json', 'ls .safepush.json | xargs rm', 'cat x | tee .safepush.json', 'cp x .safepush.json', 'sed -i s/a/b/ .safepush.json', 'git checkout .safepush.json', 'cat .safepush.json && node -e 1', 'echo "$(rm .safepush.json)"', 'echo "// safepush-ignore X -- y" >> a.js', 'cat > .safepush.json <<EOF\n{}\nEOF']) assert.equal(bash(c), 'ask', c);
+  for (const c of ['Set-Content .safepush.json "{}"', 'Get-Item .safepush.json | Remove-Item', '"{}" > .safepush.json', '"{}" | Out-File .safepush.json']) assert.equal(bash(c, 'PowerShell'), 'ask', c);
 });
 test('plugin hooks cover both shell tools', () => {
   const hooks = JSON.parse(readFileSync(new URL('../plugin/hooks/hooks.json', import.meta.url), 'utf8')).hooks;

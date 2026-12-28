@@ -14,6 +14,8 @@ export interface ShellCommand {
   args: string[];
   /** Files read with `<`. */
   inputs: string[];
+  /** Files written with `>`. */
+  outputs: string[];
   /** Run through xargs: its real arguments come from the previous command. */
   viaXargs: boolean;
   /** Text given on stdin with a here-document or here-string. */
@@ -72,7 +74,7 @@ const MAX_DEPTH = 6;
 export function parseShell(text: string, depth = 0): ShellCommand[] | null {
   if (depth > MAX_DEPTH || text.length > 200_000) return null;
   const out: ShellCommand[] = [];
-  let words: string[] = [], inputs: string[] = [], heredoc = '';
+  let words: string[] = [], inputs: string[] = [], outputs: string[] = [], heredoc = '';
   let word = '', has = false, redirect: '' | '<' | '>' | '<<<' = '';
   const pending: { end: string; strip: boolean }[] = [];
   let failed = false;
@@ -86,12 +88,13 @@ export function parseShell(text: string, depth = 0): ShellCommand[] | null {
     if (redirect === '<') inputs.push(word);
     else if (redirect === '<<<') heredoc += word + '\n';
     else if (redirect === '') words.push(word);
+    else outputs.push(word);
     word = ''; has = false; redirect = '';
   };
   const endCommand = () => {
     endWord();
-    if (words.length || inputs.length || heredoc) out.push(...normalise(words, inputs, heredoc, nested));
-    words = []; inputs = []; heredoc = ''; redirect = '';
+    if (words.length || inputs.length || outputs.length || heredoc) out.push(...normalise(words, inputs, outputs, heredoc, nested));
+    words = []; inputs = []; outputs = []; heredoc = ''; redirect = '';
   };
   /** Index just after the `)` that closes a `$(` whose body starts at `from`; -1 when unbalanced. */
   const closing = (from: number): number => {
@@ -185,7 +188,7 @@ export function parseShell(text: string, depth = 0): ShellCommand[] | null {
   return failed ? null : out;
 }
 
-function normalise(words: string[], inputs: string[], heredoc: string, nested: (inner: string, powershell?: boolean) => void): ShellCommand[] {
+function normalise(words: string[], inputs: string[], outputs: string[], heredoc: string, nested: (inner: string, powershell?: boolean) => void): ShellCommand[] {
   let i = 0, viaXargs = false;
   for (; i < words.length; i++) {
     const w = words[i], name = basename(w);
@@ -200,7 +203,7 @@ function normalise(words: string[], inputs: string[], heredoc: string, nested: (
     }
   }
   // Only assignments (F=.env): keep them, a later command may use the variable.
-  if (i >= words.length) return [{ name: '', args: words, inputs, viaXargs, heredoc }];
+  if (i >= words.length) return [{ name: '', args: words, inputs, outputs, viaXargs, heredoc }];
   const name = basename(words[i]).replace(/\.exe$/i, ''), args = words.slice(i + 1);
   if (SHELLS.has(name)) {
     const flag = args.findIndex(a => /^-\w*c$/.test(a));
@@ -216,9 +219,17 @@ function normalise(words: string[], inputs: string[], heredoc: string, nested: (
   // find … -exec cat {} \;
   const exec = args.findIndex(a => /^-exec(?:dir)?$|^-ok$/.test(a));
   if (name === 'find' && exec >= 0) {
-    return [{ name, args: args.slice(0, exec), inputs, viaXargs, heredoc }, { name: basename(args[exec + 1] ?? ''), args: args.slice(exec + 2), inputs: [], viaXargs: true, heredoc: '' }];
+    return [{ name, args: args.slice(0, exec), inputs, outputs, viaXargs, heredoc }, { name: basename(args[exec + 1] ?? ''), args: args.slice(exec + 2), inputs: [], outputs: [], viaXargs: true, heredoc: '' }];
   }
-  return [{ name, args, inputs, viaXargs, heredoc }];
+  return [{ name, args, inputs, outputs, viaXargs, heredoc }];
+}
+
+const LOOKING = /^(?:|if|cd|test|\[|\[\[|\]|ls|dir|gci|gi|cat|gc|type|stat|file|wc|head|tail|grep|rg|jq|echo|printf|true|false|pwd|Test-Path|Get-ChildItem|Get-Item|Get-Content|Select-String|Resolve-Path|Write-Host|Write-Output|ConvertFrom-Json)$/i;
+/** True when a command line can only look at files: every part is a known read-only command and nothing is written. */
+export function onlyLooks(tool: string, command: string): boolean {
+  const parsed = parseCommand(tool, command);
+  return !!parsed && parsed.every(c => !c.viaXargs && c.outputs.every(o => /^(?:\/dev\/null|\$null|\d)$/i.test(o)) &&
+    (LOOKING.test(c.name) || (c.name === 'git' && /^(?:status|diff|log|show|ls-files|check-ignore)$/.test(c.args[0] ?? '') && !c.args.some(a => /^--(?:output|ext-diff)/.test(a)))));
 }
 
 /* ------------------------------------------------------------------ secret files */

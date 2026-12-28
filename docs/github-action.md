@@ -2,7 +2,7 @@
 
 SafePush can run as a **read-only GitHub Actions check** on pull requests. It runs the existing CLI scanner on the checked-out project and fails the job if it finds a high-severity issue (or any issue with `strict: 'true'`).
 
-> **Status:** The action is available from the repository once this PR is merged. The npm package is not published. This is an early integration, not a complete security audit.
+> **Status:** The action runs from this repository; it is not on the GitHub Marketplace. This is an early integration, not a complete security audit.
 
 ## Quick start
 

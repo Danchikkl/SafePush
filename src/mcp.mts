@@ -14,7 +14,7 @@ import { gitExec, gitRoot } from './git.mjs';
 import { redactKnownSecrets } from './rules.mjs';
 import { scan } from './scanner.mjs';
 
-const SERVER = { name: 'safepush', version: '0.2.2' };
+const SERVER = { name: 'safepush', version: '0.2.3' };
 const MODERN = '2026-07-28';
 const LEGACY = ['2025-11-25', '2025-06-18'];
 const SUPPORTED = [MODERN, ...LEGACY];
@@ -22,8 +22,8 @@ const MAX_INPUT_CHARS = 262_144;
 const MAX_FINDINGS = 100;
 const TOOL = {
   name: 'safepush_scan',
-  title: 'SafePush local secret scan',
-  description: 'Read-only scan of the project fixed when the server starts. Checks common secret patterns, tracked .env files, and browser-public env names. Never validates credentials. A clean result is not a security audit. Use staged=true before committing.',
+  title: 'SafePush project scan',
+  description: 'Read-only scan of the project fixed when the server starts. Checks for leaked keys, tracked .env files, open Supabase and Firebase rules, and disabled security checks. Never validates credentials. A clean result is not a security audit. Use staged=true before committing.',
   inputSchema: {
     type: 'object',
     properties: { staged: { type: 'boolean', description: 'Check staged Git index content instead of workspace files.' } },

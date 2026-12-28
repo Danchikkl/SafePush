@@ -86,7 +86,7 @@ export function parseShell(text, depth = 0) {
     if (depth > MAX_DEPTH || text.length > 200_000)
         return null;
     const out = [];
-    let words = [], inputs = [], heredoc = '';
+    let words = [], inputs = [], outputs = [], heredoc = '';
     let word = '', has = false, redirect = '';
     const pending = [];
     let failed = false;
@@ -106,16 +106,19 @@ export function parseShell(text, depth = 0) {
             heredoc += word + '\n';
         else if (redirect === '')
             words.push(word);
+        else
+            outputs.push(word);
         word = '';
         has = false;
         redirect = '';
     };
     const endCommand = () => {
         endWord();
-        if (words.length || inputs.length || heredoc)
-            out.push(...normalise(words, inputs, heredoc, nested));
+        if (words.length || inputs.length || outputs.length || heredoc)
+            out.push(...normalise(words, inputs, outputs, heredoc, nested));
         words = [];
         inputs = [];
+        outputs = [];
         heredoc = '';
         redirect = '';
     };
@@ -288,7 +291,7 @@ export function parseShell(text, depth = 0) {
     endCommand();
     return failed ? null : out;
 }
-function normalise(words, inputs, heredoc, nested) {
+function normalise(words, inputs, outputs, heredoc, nested) {
     let i = 0, viaXargs = false;
     for (; i < words.length; i++) {
         const w = words[i], name = basename(w);
@@ -309,7 +312,7 @@ function normalise(words, inputs, heredoc, nested) {
     }
     // Only assignments (F=.env): keep them, a later command may use the variable.
     if (i >= words.length)
-        return [{ name: '', args: words, inputs, viaXargs, heredoc }];
+        return [{ name: '', args: words, inputs, outputs, viaXargs, heredoc }];
     const name = basename(words[i]).replace(/\.exe$/i, ''), args = words.slice(i + 1);
     if (SHELLS.has(name)) {
         const flag = args.findIndex(a => /^-\w*c$/.test(a));
@@ -330,9 +333,16 @@ function normalise(words, inputs, heredoc, nested) {
     // find … -exec cat {} \;
     const exec = args.findIndex(a => /^-exec(?:dir)?$|^-ok$/.test(a));
     if (name === 'find' && exec >= 0) {
-        return [{ name, args: args.slice(0, exec), inputs, viaXargs, heredoc }, { name: basename(args[exec + 1] ?? ''), args: args.slice(exec + 2), inputs: [], viaXargs: true, heredoc: '' }];
+        return [{ name, args: args.slice(0, exec), inputs, outputs, viaXargs, heredoc }, { name: basename(args[exec + 1] ?? ''), args: args.slice(exec + 2), inputs: [], outputs: [], viaXargs: true, heredoc: '' }];
     }
-    return [{ name, args, inputs, viaXargs, heredoc }];
+    return [{ name, args, inputs, outputs, viaXargs, heredoc }];
+}
+const LOOKING = /^(?:|if|cd|test|\[|\[\[|\]|ls|dir|gci|gi|cat|gc|type|stat|file|wc|head|tail|grep|rg|jq|echo|printf|true|false|pwd|Test-Path|Get-ChildItem|Get-Item|Get-Content|Select-String|Resolve-Path|Write-Host|Write-Output|ConvertFrom-Json)$/i;
+/** True when a command line can only look at files: every part is a known read-only command and nothing is written. */
+export function onlyLooks(tool, command) {
+    const parsed = parseCommand(tool, command);
+    return !!parsed && parsed.every(c => !c.viaXargs && c.outputs.every(o => /^(?:\/dev\/null|\$null|\d)$/i.test(o)) &&
+        (LOOKING.test(c.name) || (c.name === 'git' && /^(?:status|diff|log|show|ls-files|check-ignore)$/.test(c.args[0] ?? '') && !c.args.some(a => /^--(?:output|ext-diff)/.test(a)))));
 }
 /* ------------------------------------------------------------------ secret files */
 const TEMPLATE = /\.(?:example|sample|template|dist)$/i;

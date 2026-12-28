@@ -4,7 +4,8 @@
  * Stored inside the Git directory (.git/safepush/audit.jsonl), which is never committed or
  * pushed. Entries hold the event, tool, decision and guard name only: no paths, commands,
  * prompts or matched values. Rotated at MAX_BYTES. Failures are silent: logging must never
- * change a security decision. Read with `safepush log`.
+ * change a security decision. It is plain text, one JSON
+ * object per line.
  */
 import { appendFileSync, mkdirSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
