@@ -12,6 +12,7 @@
  * folder, so `cd / && rm -rf *` counts. Also covers wiping a disk (dd, mkfs), chmod/chown -R on a system
  * folder, and deleting the whole project or its .git folder (asks).
  */
+import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { editedFile } from './edit.mjs';
 import { isShellTool, parsePowerShell, parseShell, type ShellCommand } from './shell.mjs';
@@ -81,6 +82,10 @@ function join(base: string, path: string): string {
   return out.join('/') || '/';
 }
 const slashes = (p: string) => p.replaceAll('\\', '/');
+/** One spelling for a folder: Windows also accepts C:\\Users\\RUNNER~1 for C:\\Users\\runneradmin. */
+const realFolder = (p: string) => { try { return slashes(realpathSync.native(p)); } catch { return slashes(p); } };
+/** Windows paths are compared without regard to case. */
+const fold = (p: string) => /^[A-Za-z]:/.test(p) ? p.toLowerCase() : p;
 const BLOCK_DEVICE = /^\/dev\/(?:sd|hd|vd|xvd|nvme|mmcblk|r?disk)\w*/;
 /** shutil.rmtree("/"), fs.rmSync(os.homedir()) and the like, in inline code. */
 const CODE_DELETE = /\b(?:rmtree|rmSync|rmdirSync|rm|rm_rf|removeSync|rimraf(?:\.sync)?)\s*\(\s*(["'](?:\/|~\/?|\/(?:etc|usr|home|Users|var)\/?|[A-Za-z]:[\\/]*)["']|(?:os\.)?(?:path\.)?expanduser\(\s*["']~["']\s*\)|(?:os\.)?homedir\(\)|(?:pathlib\.)?Path\.home\(\)|process\.env\.HOME\b|os\.environ\[["']HOME["']\])\s*[,)]/;
@@ -92,8 +97,8 @@ export function dangerousDeletes(text: string, powershell = false, where?: { cwd
   const found: Danger[] = [];
   // Tests often point HOME at a temporary folder first.
   const ownHome = /(?:^|[\s;])(?:export\s+)?HOME=/m.test(text);
-  const home = slashes(homedir()), repo = where?.repo ? slashes(where.repo) : null;
-  let dir = where ? slashes(where.cwd) : '';
+  const home = realFolder(homedir()), repo = where?.repo ? fold(realFolder(where.repo)) : null;
+  let dir = where ? realFolder(where.cwd) : '';
   let walked: ShellCommand | null = null;
   for (const c of commands) {
     if (/^(?:cd|pushd|Set-Location|sl|chdir)$/i.test(c.name)) {
@@ -115,8 +120,8 @@ export function dangerousDeletes(text: string, powershell = false, where?: { cwd
     for (const target of targets(c)) {
     if (dir && target && !/[$~]/.test(target)) {
       const full = join(dir, /^\*$|^\.\*$/.test(target) ? '.' : strip(target));
-      if (!rootTarget(target) && (rootTarget(full) || full === home)) { add('root', target + ' in ' + dir); continue; }
-      if (repo && !rootTarget(target) && (full === repo || repo.startsWith(full + '/') || full === repo + '/.git')) { add('project', target); continue; }
+      if (!rootTarget(target) && (rootTarget(full) || fold(full) === fold(home))) { add('root', target + ' in ' + dir); continue; }
+      if (repo && !rootTarget(target) && (fold(full) === repo || repo.startsWith(fold(full) + '/') || fold(full) === repo + '/.git')) { add('project', target); continue; }
     }
     if (!target || (ownHome && /^\$\{?HOME\b/.test(target))) continue;
     if (rootTarget(target)) { found.push({ kind: 'root', target, variable: '' }); continue; }
