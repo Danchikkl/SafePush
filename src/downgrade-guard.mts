@@ -13,6 +13,7 @@
  */
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
+import { isShellTool, parseCommand } from './shell.mjs';
 import { TEST_FILE, reviewTests, testWeakening } from './test-tamper.mjs';
 
 type Json = Record<string, unknown>;
@@ -31,11 +32,11 @@ const PROTECTIONS: [RegExp, string][] = [
 
 const WEAKENINGS: [RegExp, string][] = [
   [/disable\s+row\s+level\s+security/i, 'disables Row Level Security'],
-  [/\bcreate\s+policy\b(?![^;]*\bto\s+(?:service_role|authenticated)(?:\s*,\s*(?:service_role|authenticated))*\s*(?:using|with)\b)[^;]*\bfor\s+(?:all|update|delete)\b[^;]*\busing\s*\(\s*true\s*\)/i, 'adds a policy that lets anyone, even without signing in, change every row'],
-  [/\bcreate\s+policy\b[^;]*\bfor\s+(?:all|update|delete)\b[^;]*\bto\s+authenticated\s+using\s*\(\s*true\s*\)/i, 'adds a policy that lets any signed-in user change every row'],
+  [/\bcreate\s+policy\b(?![^;]*\bto\s+(?:service_role|authenticated)(?:\s*,\s*(?:service_role|authenticated))*\s*(?:using|with)\b)[^;]*\bfor\s+(?:all|update|delete)\b[^;]*\busing\s*\(\s*(?:true|1\s*=\s*1)\s*\)/i, 'adds a policy that lets anyone, even without signing in, change every row'],
+  [/\bcreate\s+policy\b[^;]*\bfor\s+(?:all|update|delete)\b[^;]*\bto\s+authenticated\s+using\s*\(\s*(?:true|1\s*=\s*1)\s*\)/i, 'adds a policy that lets any signed-in user change every row'],
   [/\ballow\s+[a-z,\s]*\b(?:write|create|update|delete)\b[a-z,\s]*(?::\s*if\s+true)?\s*;/, 'opens Firebase rules for writing'],
   [/"\.write"\s*:\s*(?:true|"true")/, 'opens a Realtime Database path for writing'],
-  [/\brejectUnauthorized\s*:\s*false\b|\bNODE_TLS_REJECT_UNAUTHORIZED\s*[=:]\s*['"]?0\b|\bverify\s*=\s*False\b|\bInsecureSkipVerify\s*:\s*true\b/, 'turns off TLS certificate verification'],
+  [/\brejectUnauthorized\s*:\s*(?:false\b|0\b|!1\b|!true\b)|\bNODE_TLS_REJECT_UNAUTHORIZED\s*[=:]\s*['"]?0\b|\bverify\s*=\s*False\b|\bInsecureSkipVerify\s*:\s*true\b/, 'turns off TLS certificate verification'],
   [/@csrf_exempt\b|skip_forgery_protection|skip_before_action\s+:verify_authenticity_token/, 'turns off CSRF protection'],
   [/\balgorithms\s*[=:]\s*\[\s*['"]none['"]|['"]verify_signature['"]\s*:\s*False/i, 'accepts unsigned JWTs'],
   [/eslint-disable(?:-next-line|-line)?\s+[\w/,\s-]*security|#\s*nosec\b|@SuppressWarnings\(["']?security/i, 'silences a security lint rule'],
@@ -91,7 +92,8 @@ export function detectDowngrade(file: string, rawBefore: string, rawAfter: strin
   if (NOT_APP_CODE.test(file.replace(/\\/g, '/'))) return [];
   // Test files quote insecure SQL and code on purpose, so only weaker tests count there.
   if (TEST_FILE.test(file)) return testWeakening(rawBefore, rawAfter);
-  const before = blankPolicyNames(code(rawBefore)), after = blankPolicyNames(code(rawAfter));
+  const sql = (t: string) => /\.sql$/i.test(file) ? t.replace(/\/\*[\s\S]*?\*\//g, ' ') : t;
+  const before = blankPolicyNames(code(sql(rawBefore))), after = blankPolicyNames(code(sql(rawAfter)));
   const removed = PROTECTIONS.filter(([re]) => re.test(before) && !re.test(after))
     // The table went away with its RLS line (a migration moved or squashed): nothing is left unprotected here.
     .filter(([, label]) => !(label === 'Row Level Security' && CREATE_TABLE.test(before) && !CREATE_TABLE.test(after)))
@@ -136,4 +138,16 @@ export function downgradeGuard(tool: string, input: Json, cwd: string): Downgrad
     'SafePush: this edit ' + parts.join('; ') + '.\nFile: ' + file.replaceAll('\\', '/').split('/').slice(-3).join('/') + '\n' +
     'Agents sometimes weaken security to make an error or a failing test go away. Approve only if this change is intended; ' +
     'otherwise fix the underlying problem and keep the protection.' };
+}
+
+/** Commands that turn TLS certificate checks off for everything that follows. */
+export function insecureCommand(tool: string, input: Json): DowngradeDecision {
+  if (!isShellTool(tool) || typeof input.command !== 'string') return null;
+  const c = parseCommand(tool, input.command) ?? [];
+  const off = /(?:^|[;&|\n(]\s*|\bexport\s+|\benv\s+|\$env:)(?:NODE_TLS_REJECT_UNAUTHORIZED|GIT_SSL_NO_VERIFY|PYTHONHTTPSVERIFY)\s*=\s*["']?(\w+)/.exec(input.command);
+  const byVariable = !!off && (/GIT_SSL_NO_VERIFY/.test(off[0]) ? /^(?:1|true)$/i.test(off[1]) : off[1] === '0');
+  const byConfig = c.some(x => (x.name === 'git' && x.args.some((a, i) => /^http\.(?:.*\.)?sslVerify$/i.test(a) && /^(?:false|0|off|no)$/i.test(x.args[i + 1] ?? '') || /^http\.(?:.*\.)?sslVerify=(?:false|0)$/i.test(a)))
+    || (/^(?:npm|pnpm|yarn)$/.test(x.name) && /\bstrict-ssl[ =]false\b|enableStrictSsl false/.test(x.args.join(' '))));
+  return byVariable || byConfig ? { decision: 'ask', reason: 'SafePush: this turns off TLS certificate checks, so a connection can be read or changed on the way. ' +
+    'For a company or local certificate, add its CA instead (NODE_EXTRA_CA_CERTS, git config http.sslCAInfo, npm config set cafile).' } : null;
 }

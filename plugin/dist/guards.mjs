@@ -37,7 +37,7 @@ const networkWord = /\b(?:curl|wget|nc|ncat|netcat|socat|telnet|ssh|scp|sftp|rsy
 // A single secret-named variable. Normal for authenticated calls, so this only asks.
 const secretVariable = /\$\{?(?:env:)?[A-Z0-9_]*(?:TOKEN|SECRET|KEY|PASSWORD|PASS)[A-Z0-9_]*\}?/;
 // Commands whose only purpose is to print stored secrets.
-const secretDump = /^(?:docker (?:inspect|exec \S+ env)\b|kubectl get secrets?\b.*-o ?(?:yaml|json)|heroku config\b|vercel env pull\b|gh auth token\b|aws configure export-credentials\b)/i;
+const secretDump = /^(?:docker (?:inspect|exec \S+ env)\b|kubectl get secrets?\b.*-o ?(?:yaml|json)|heroku config\b|vercel env pull\b|gh auth token\b|aws configure export-credentials\b|docker(?:-compose| compose)(?! .*\s(?:-q|--quiet|--services|--images|--profiles|--volumes)\b)(?: -\S+(?: \S+)?)* config(?= |$))/i;
 const procEnviron = /\/proc\/[^\s]*\/environ/;
 const isNetwork = (c) => NETWORK.test(c.name) || (c.name === 'gh' && /^(?:issue|pr|gist|api|release)$/.test(c.args[0] ?? ''));
 /** Prints the whole environment: env, printenv, set, export -p. */

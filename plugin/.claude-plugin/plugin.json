@@ -1,7 +1,7 @@
 {
   "name": "safepush",
   "displayName": "SafePush",
-  "version": "0.2.7",
+  "version": "0.3.0",
   "description": "Asks you before Claude makes your app less secure: open database policies, disabled security checks, skipped tests. Blocks leaked keys and .env reads. Runs locally, no telemetry.",
   "author": {
     "name": "Danchikkl",

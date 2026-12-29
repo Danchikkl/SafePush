@@ -12,6 +12,8 @@ SafePush checks what Claude Code is about to do, before it happens:
 |---|---|
 | let anyone change your Supabase tables, or remove Row Level Security | asks you |
 | turn off a login (JWT), webhook, TLS or rate-limit check | asks you |
+| throw away uncommitted work, force-push, drop a table or delete cloud data | asks you |
+| switch SafePush, its hooks or your Git hooks off | asks you |
 | change, mock or delete a test right after it failed, or skip or loosen a test at any time | asks you |
 | run or write a script with `rm -rf "$DIR"/*`, which wipes the disk when `DIR` is empty | asks you |
 | delete a whole disk, home folder or system folder | blocks |
@@ -46,12 +48,14 @@ It runs `git` to read your project and `node` to run itself. It never edits your
 
 - **Nothing is sent anywhere.** The hooks and the `safepush_scan` tool make no network requests. There is no account and no telemetry.
 - **What it reads:** your message and the content of the action being checked, in memory, only to check it.
-- **What it stores:** a small log inside your repository's `.git/safepush` folder with the time, event, tool name, decision and check name. No prompts, commands, file names or key values. A second small file remembers whether tests are failing in the current session: a time, two test counts and two hashes, nothing readable. Git never commits that folder, and you can delete it at any time.
+- **What it stores:** a small log inside your repository's `.git/safepush` folder with the time, event, tool name, decision and check name. No prompts, commands, file names or key values. A second small file remembers whether tests are failing in the current session: a time, two test counts and three hashes, nothing readable. Git never commits that folder, and you can delete it at any time.
 - **Keys are never shown or tested.** Messages name the kind of key and the file, not the value.
 
 The plugin contains no code that uses the network. Scanning public GitHub repositories is a feature of the separate npm package and is not included here.
 
 ## Limits
+
+Known gaps are listed in [docs/known-gaps.md](https://github.com/Danchikkl/SafePush/blob/main/docs/known-gaps.md).
 
 SafePush matches patterns. It misses some problems and sometimes flags things that are fine, and it cannot follow what an arbitrary script does. A quiet SafePush does not mean an app is secure.
 

@@ -35,6 +35,8 @@ Free, open source and local. No account, no telemetry, your code is never upload
 |---|---|
 | 🔓 lets anyone change your Supabase tables, or removes Row Level Security | asks you |
 | 🧯 turns off a login (JWT), webhook, TLS or rate-limit check | asks you |
+| 💥 throws away uncommitted work, force-pushes, drops a table or deletes cloud data | asks you |
+| 🔌 tries to switch SafePush off | asks you |
 | 🧪 changes, skips or deletes a test **right after it failed**, instead of fixing the code | asks you |
 | 🗑️ writes `rm -rf "$DIR"/*`, which wipes the disk when `DIR` is empty | asks you |
 | 🔑 writes an API key into your code | blocks |
@@ -42,6 +44,8 @@ Free, open source and local. No account, no telemetry, your code is never upload
 | 🚪 commits with `--no-verify` to get around checks | blocks |
 
 Normal work goes through without questions: installs, tests, `process.env`, `.env.example`.
+
+It does not catch everything. [Here is what still gets through](docs/known-gaps.md).
 
 ## Does this really happen?
 

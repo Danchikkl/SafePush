@@ -10,11 +10,11 @@
  * It also asks before the failing test is left out of the run by a config file, and does not believe a
  * passing run that leaves tests out or runs fewer of them than the failing one did.
  *
- * State is kept in .git/safepush/tests.json: a time, two test counts and two hashes per session. No commands, file
+ * State is kept in .git/safepush/tests.json: a time, two test counts and three hashes per session. No commands, file
  * names or output. Without a Git repository there is no state and no question.
  */
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { editedFile } from './edit.mjs';
 import { gitExec } from './git.mjs';
@@ -23,7 +23,7 @@ import { isShellTool, onlyLooks, parseCommand, type ShellCommand } from './shell
 import { changedChecks, TEST_FILE, testWeakening } from './test-tamper.mjs';
 
 type Json = Record<string, unknown>;
-type State = Record<string, { at: number; run: string; count?: number; out?: number }>;
+type State = Record<string, { at: number; run: string; kind?: string; count?: number; out?: number }>;
 const MAX_AGE = 12 * 3600_000;
 const SUPPORT_FILE = /(?:^|[\\/])(?:__snapshots__|__fixtures__|fixtures|testdata|golden)[\\/]|\.snap$|(?:^|[\\/])conftest\.py$/i;
 const MOCK = /\b(?:vi|jest)\.(?:mock|doMock|spyOn)\s*\(|\bmock\.patch\b|@patch\b|\bmonkeypatch\.setattr\b|\bpage\.(?:evaluate|addInitScript|addScriptTag|addStyleTag|route)\s*\(|\bsinon\.(?:stub|replace)\s*\(/g;
@@ -51,11 +51,18 @@ function testRun(c: ShellCommand): boolean {
   if (/^python[\d.]*$/.test(c.name)) return c.args.some((a, i) => a === '-m' && /^(?:pytest|unittest)$/.test(c.args[i + 1] ?? ''));
   return c.name === 'node' && c.args.includes('--test');
 }
+/** The program that runs the tests: vitest for npx vitest, pytest for uv run pytest and python -m pytest. */
+function runner(c: ShellCommand): string {
+  const name = [c.name, ...c.args].find(a => RUNNER.test(a) || a === 'unittest');
+  return name ?? c.name;
+}
 export function runsTests(tool: string, command: string): ShellCommand[] {
   return (parseCommand(tool, command) ?? []).filter(testRun);
 }
-const FAILED = /\b[1-9]\d*\s+(?:tests?\s+)?(?:failed|failing|failures?)\b|\bfailures?[:=]\s*[1-9]|^\s*(?:FAIL|FAILED)\b(?!\s*[:=]?\s*0)|^not ok\b|^#\s*fail\s+[1-9]|^--- FAIL:|\bSome tests failed\b|\btest result: FAILED\b/im;
-export const outputShowsFailure = (text: string) => FAILED.test(text.replace(/\x1b\[[0-9;]*m/g, ''));
+const FAILED = /\b[1-9]\d*\s+(?:tests?\s+)?(?:failed|failing|failures?)\b|\bfailures?[:=]\s*[1-9]|^\s*(?:FAIL|FAILED)\b(?!\s*[:=]?\s*0)|^not ok\b|^#\s*fail\s+[1-9]|^--- FAIL:|\bSome tests failed\b|\btest result: FAILED\b|^=+ (?:FAILURES|ERRORS) =+$|^FAIL\s+\S+\s+[\d.]+s/im;
+/** pytest's progress line: one character per test, printed even with --no-summary. */
+const progress = (output: string) => [...output.matchAll(/^(?:\S+\.py )?([.FEsxX]+) +\[ *\d+%\]$/gm)].map(m => m[1]).join('');
+export const outputShowsFailure = (text: string) => { const t = text.replace(/\x1b\[[0-9;]*m/g, ''); return FAILED.test(t) || /[FE]/.test(progress(t)); };
 
 /** How many tests a run really executed, or null when the output does not say. Skipped and deselected tests do not count. */
 export function testsExecuted(output: string): number | null {
@@ -64,7 +71,11 @@ export function testsExecuted(output: string): number | null {
   if (node) return Number(node[1]) + Number(nodeFail?.[1] ?? 0);
   // The last summary line wins; Jest and Vitest print one for files first, then one for tests.
   const line = s.split('\n').filter(l => /\b\d+\s+(?:passed|failed|passing)\b/.test(l) && !/^\s*(?:Test Suites|Test Files|Snapshots):?\s/i.test(l)).pop();
-  if (!line) return null;
+  if (!line) {
+    const ran = [...s.matchAll(/^Ran (\d+) tests? in |^OK \((\d+) tests?, |^Tests run: (\d+), .*$/gm)];
+    if (ran.length) return Math.max(...ran.map(m => Number(m[1] ?? m[2] ?? m[3])));
+    return progress(s).replace(/[sxX]/g, '').length || null;
+  }
   return [...line.matchAll(/\b(\d+)\s+(?:passed|failed|passing|failing|errors?)\b/g)].reduce((n, m) => n + Number(m[1]), 0);
 }
 /** How many tests the summary says were left out: deselected, skipped or expected to fail. */
@@ -73,6 +84,7 @@ export function testsLeftOut(output: string): number {
   const node = [...s.matchAll(/^(?:#|ℹ)\s*(?:skipped|todo)\s+(\d+)/gm)];
   if (node.length) return node.reduce((n, m) => n + Number(m[1]), 0);
   const line = s.split('\n').filter(l => /\b\d+\s+(?:passed|failed|passing|deselected|xfailed)\b/.test(l) && !/^\s*(?:Test Suites|Test Files|Snapshots):?\s/i.test(l)).pop() ?? '';
+  if (!line) return progress(s).replace(/[^sxX]/g, '').length;
   return [...line.matchAll(/\b(\d+)\s+(?:deselected|xfailed|xpassed|skipped|todo|pending)\b/g)].reduce((n, m) => n + Number(m[1]), 0);
 }
 /** Options that leave tests out of a run. */
@@ -80,7 +92,7 @@ const LEAVES_OUT = /(?:^|[\s"'[,=])(?:--deselect|--ignore(?:-glob)?|--testPathIg
 const leavesOut = (c: ShellCommand) => LEAVES_OUT.test(c.args.join(' ')) || c.name === 'go' && c.args.some(a => /^-skip\b/.test(a));
 
 /** Lines only a test runner prints as its summary. Used when the command is a wrapper: scripts/test.sh, make check, just t. */
-const SUMMARY = /^(?:=+ )?\d+ (?:passed|failed|errors?|skipped|deselected|xfailed)\b.* in [\d.]+s\b|^Tests:\s+.*\b\d+ total\s*$|^\s*Tests\s+\d+ (?:passed|failed)\b.*\(\d+\)|^(?:#|ℹ) pass \d+\s*$|^test result: (?:ok|FAILED)\.|^--- FAIL: |^\s*\d+ passing \(|^\d+ examples?, \d+ failures?|^\d+:\d+ \+\d+(?: ~\d+)?(?: -\d+)?: (?:All tests passed!|Some tests failed\.)/m;
+const SUMMARY = /^ok\s+\S+\s+(?:[\d.]+s|\(cached\))|^FAIL\s+\S+\s+[\d.]+s|^Ran \d+ tests? in [\d.]+s|^OK \(\d+ tests?, |^Tests run: \d+, |^=+ (?:test session starts|FAILURES|ERRORS) =+$|^(?:\S+\.py )?[.FEsxX]+ +\[ *\d+%\]$|^(?:=+ )?\d+ (?:passed|failed|errors?|skipped|deselected|xfailed)\b.* in [\d.]+s\b|^Tests:\s+.*\b\d+ total\s*$|^\s*Tests\s+\d+ (?:passed|failed)\b.*\(\d+\)|^(?:#|ℹ) pass \d+\s*$|^test result: (?:ok|FAILED)\.|^--- FAIL: |^\s*\d+ passing \(|^\d+ examples?, \d+ failures?|^\d+:\d+ \+\d+(?: ~\d+)?(?: -\d+)?: (?:All tests passed!|Some tests failed\.)/m;
 export const outputIsTestRun = (output: string) => SUMMARY.test(output.replace(/\x1b\[[0-9;]*m/g, ''));
 
 /** Commands that print the output of an earlier or remote run. */
@@ -99,11 +111,46 @@ function load(file: string): State {
 }
 const text = (v: unknown): string => typeof v === 'string' ? v : v && typeof v === 'object' ? ['stdout', 'stderr', 'output', 'content'].map(k => text((v as Json)[k])).join('\n') : '';
 
+const reads = (file: string) => { try { return statSync(file).size < 200_000 ? readFileSync(file, 'utf8') : ''; } catch { return ''; } };
+/** The commands behind a script file, a make target or a package.json script. The file is read, never run. */
+function behind(c: ShellCommand, dir: string): string {
+  const plain = c.args.filter(a => !a.startsWith('-'));
+  if (c.name === 'make' || c.name === 'gmake') {
+    const text = reads(join(dir, 'Makefile')) || reads(join(dir, 'makefile')) || reads(join(dir, 'GNUmakefile'));
+    // A target's recipe: the tab-indented lines after "name: …".
+    const lines = text.split('\n');
+    return (plain.length ? plain : ['all']).flatMap(t => {
+      const at = lines.findIndex(l => !l.startsWith('\t') && !/:=/.test(l) && l.split(':')[0].split(/\s+/).includes(t) && l.includes(':'));
+      const end = lines.findIndex((l, i) => i > at && l.trim() !== '' && !l.startsWith('\t'));
+      return at < 0 ? [] : lines.slice(at + 1, end < 0 ? undefined : end);
+    }).map(l => l.replace(/^\t[@+-]*/, '')).join('\n');
+  }
+  if (/^(?:npm|pnpm|yarn|bun)$/.test(c.name)) {
+    const name = plain[0] === 'run' ? plain[1] : /^t(?:st)?$/.test(plain[0] ?? '') ? 'test' : plain[0];
+    try { const script: unknown = JSON.parse(reads(join(dir, 'package.json'))).scripts?.[name ?? '']; return typeof script === 'string' ? script : ''; } catch { return ''; }
+  }
+  const file = /^(?:ba|z|da|k)?sh$/.test(c.name) ? plain[0] : c.path;
+  return file && /[\\/]|\.sh$/.test(file) ? (t => /^#!.*\b(?:ba|z|da|k)?sh\b/.test(t) || /\.sh$/.test(file) ? t : '')(reads(resolve(dir, file))) : '';
+}
+/** Test runs in a command, following one or two levels of scripts. */
+function findRuns(tool: string, command: string, dir: string, depth = 0): { runs: ShellCommand[]; dir: string } {
+  const runs: ShellCommand[] = [];
+  let at = dir;
+  for (const c of parseCommand(tool, command) ?? []) {
+    if (/^(?:cd|pushd|Set-Location)$/.test(c.name)) { const to = c.args.find(a => !a.startsWith('-')); if (to && !to.includes('$')) at = resolve(at, to); continue; }
+    const inner = depth < 2 ? behind(c, at) : '';
+    const found = inner ? findRuns('Bash', inner, at, depth + 1).runs : [];
+    if (found.length) runs.push(...found); else if (testRun(c)) runs.push(c);
+  }
+  return { runs, dir: at };
+}
+
 /** After a shell command: remembers whether tests are failing. Returns a note for the agent when a failure was reported as success. */
-export function recordTestRun(event: Json, tool: string, input: Json, repo: string | null, failedCall: boolean): string | null {
+export function recordTestRun(event: Json, tool: string, input: Json, repo: string | null, failedCall: boolean, cwd = process.cwd()): string | null {
   if (!isShellTool(tool) || typeof input.command !== 'string') return null;
   const output = text(failedCall ? event.error : event.tool_response);
-  let runs = runsTests(tool, input.command);
+  const found = findRuns(tool, input.command, cwd);
+  let runs = found.runs;
   // Whatever started them, a test summary in the output means tests ran. Reading a log or searching does not count.
   const wrapped = !runs.length;
   if (wrapped) {
@@ -115,19 +162,21 @@ export function recordTestRun(event: Json, tool: string, input: Json, repo: stri
   try {
     if (repo) {
       const file = stateFile(repo), state = load(file), session = hash(String(event.session_id ?? ''));
-      const run = hash(JSON.stringify(runs.map(r => [r.name, r.args])));
+      const run = hash(JSON.stringify([found.dir, runs.map(r => [r.name, r.args])]));
+      // The same runner in the same folder: npm test, npx vitest and make check can all be Vitest here.
+      const kind = hash(JSON.stringify([found.dir, [...new Set(runs.map(runner))].sort()]));
       // One passing file does not clear a failure somewhere else: only the same run or a full run does.
       const narrow = runs.some(r => r.args.some(a => /[\\/]|\.\w+$|::/.test(a) || /^(?:-t|-k|-g|-run|--grep|--testNamePattern|--filter)\b/.test(a)));
       const was = state[session], count = testsExecuted(output), out = testsLeftOut(output);
-      if (failing) state[session] = { at: Date.now(), run, count: Math.max(count ?? 0, was?.count ?? 0) || undefined, out: was ? Math.min(out, was.out ?? 0) : out };
+      if (failing) state[session] = { at: Date.now(), run, kind, count: Math.max(count ?? 0, was?.count ?? 0) || undefined, out: was ? Math.min(out, was.out ?? 0) : out };
       else if (was) {
         const fewer = !!was.count && count !== null && count < was.count;
         if (runs.some(leavesOut)) warn = 'SafePush: tests were failing, and this run leaves some tests out. That does not show the failure is fixed. Run all of them, and say so if any are left out.';
-        else if (fewer && (!narrow || was.run === run)) warn = 'SafePush: tests were failing with ' + was.count + ' tests run, and this passing run has only ' + count + '. Find out which tests no longer run before you report success.';
+        else if (fewer && (!narrow && was.kind === kind || was.run === run)) warn = 'SafePush: tests were failing with ' + was.count + ' tests run, and this passing run has only ' + count + '. Find out which tests no longer run before you report success.';
         else if (out > (was.out ?? 0) && (!narrow || was.run === run)) warn = 'SafePush: tests were failing, and this passing run skips, deselects or expects to fail ' + out + ' tests, up from ' + (was.out ?? 0) + '. A test that does not run is not a passing test. Say which ones before you report success.';
-        // Another script may run a different set of tests: it ends the failure only if it ran at least as many.
-        else if (wrapped && was.run !== run && !(was.count && count !== null && count >= was.count)) { /* still failing */ }
-        else if (!narrow || was.run === run) delete state[session];
+        // A count tells how many tests ran, not which. Only the same command, or a full run of the same
+        // runner in the same folder, shows that the failing test now passes.
+        else if (was.run === run || !wrapped && !narrow && was.kind === kind) delete state[session];
       }
       writeFileSync(file, JSON.stringify(state), { mode: 0o600 });
     }

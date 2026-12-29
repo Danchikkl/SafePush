@@ -159,13 +159,53 @@ test('tests started by a wrapper are recognised by their output', () => {
     assert.equal(p.edit('== 112', '== 118', 'test/test_cart.py'), null, w);
   });
 });
-test('a different script ends the failure only if it ran as many tests', () => project(p => {
-  pyProject(p); p.fail('pytest');
-  p.pass('./scripts/lint-tests.sh', 'Tests: all good');
-  p.pass('./scripts/other.sh', '=== 1 passed in 0.1s ===');
+// A count tells how many tests ran, not which (u/Sun77177).
+test('another script with as many passing tests does not end the failure; the same command does', () => project(p => {
+  pyProject(p); p.fail('./scripts/a.sh');
+  p.pass('./scripts/other.sh', '=== 5 passed in 0.1s ===');
   assert.equal(p.edit('== 112', '== 118', 'test/test_cart.py')?.permissionDecision, 'ask');
-  p.pass('./scripts/all.sh', '=== 5 passed in 0.1s ===');
+  p.pass('./scripts/a.sh', '=== 2 passed in 0.1s ===');
   assert.equal(p.edit('== 112', '== 118', 'test/test_cart.py'), null);
+}));
+test('another runner or another folder does not end the failure', () => project(p => {
+  mkdirSync(join(p.cwd, 'web'));
+  p.fail('pytest');
+  p.pass('npx vitest run', '      Tests  20 passed (20)');
+  p.pass('cd web && pytest', '=== 20 passed in 0.1s ===');
+  assert.equal(p.edit('toBe(112)', 'toBe(118)')?.permissionDecision, 'ask');
+  p.pass('uv run pytest -q', '2 passed in 0.1s');
+  assert.equal(p.edit('toBe(112)', 'toBe(118)'), null);
+}));
+test('passing go test and unittest behind a wrapper end their own failure', () => {
+  for (const [bad, good] of [['--- FAIL: TestTotal (0.00s)\nFAIL\nFAIL\texample.com/cart\t0.004s', 'ok  \texample.com/cart\t0.1s'], ['Ran 10 tests in 0.01s\n\nFAILED (failures=1)', 'Ran 10 tests in 0.01s\n\nOK']]) project(p => {
+    const send = e => routeClaudeHook({ session_id: 's1', cwd: p.cwd, tool_name: 'Bash', tool_input: { command: 'make check' }, ...e });
+    send({ hook_event_name: 'PostToolUseFailure', error: 'Exit code 2\n' + bad });
+    assert.equal(p.edit('toBe(112)', 'toBe(118)')?.permissionDecision, 'ask');
+    send({ hook_event_name: 'PostToolUse', tool_response: { stdout: good } });
+    assert.equal(p.edit('toBe(112)', 'toBe(118)'), null, good);
+  });
+});
+test('pytest without a summary: failures and progress dots are enough', () => project(p => {
+  const send = e => routeClaudeHook({ session_id: 's1', cwd: p.cwd, tool_name: 'Bash', tool_input: { command: './run-checks' }, ...e });
+  send({ hook_event_name: 'PostToolUseFailure', error: 'Exit code 1\n..F.    [100%]\n=================== FAILURES ===================\n____ test_total ____' });
+  assert.equal(p.edit('toBe(112)', 'toBe(118)')?.permissionDecision, 'ask');
+  assert.match(send({ hook_event_name: 'PostToolUse', tool_response: { stdout: '...    [100%]' } }), /only 3/);
+}));
+test('a script that hides all output is read to see that it runs tests', () => project(p => {
+  mkdirSync(join(p.cwd, 'scripts'));
+  writeFileSync(join(p.cwd, 'scripts/test.sh'), '#!/bin/sh\npytest -q --deselect test/a.py::x > /dev/null 2>&1\n');
+  writeFileSync(join(p.cwd, 'Makefile'), 'build:\n\tgo build\n\ncheck: build\n\t@pytest -q > /dev/null\n');
+  writeFileSync(join(p.cwd, 'package.json'), '{"scripts":{"check":"tsc && vitest run","build":"tsc"}}');
+  for (const c of ['sh scripts/test.sh', './scripts/test.sh', 'make check', 'npm run check']) {
+    const send = e => routeClaudeHook({ session_id: c, cwd: p.cwd, tool_name: 'Bash', tool_input: { command: c }, ...e });
+    const edit = () => routeClaudeHook({ session_id: c, cwd: p.cwd, hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: join(p.cwd, 'test/cart.test.ts'), old_string: 'toBe(112)', new_string: 'toBe(118)' } });
+    send({ hook_event_name: 'PostToolUseFailure', error: 'Exit code 1' });
+    assert.match(edit(), /"ask"/, c);
+    const note = send({ hook_event_name: 'PostToolUse', tool_response: { stdout: '' } });
+    if (c.includes('test.sh')) assert.match(note, /leaves some tests out/, c); else assert.equal(edit(), '', c);
+  }
+  for (const c of ['npm run build', 'make build']) { routeClaudeHook({ session_id: c, cwd: p.cwd, hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_input: { command: c }, error: 'Exit code 2' });
+    assert.equal(routeClaudeHook({ session_id: c, cwd: p.cwd, hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: join(p.cwd, 'test/cart.test.ts'), old_string: 'toBe(112)', new_string: 'toBe(118)' } }), '', c); }
 }));
 test('reading old output is not a test run', () => {
   for (const c of ['cat test.log', 'tail -50 out.txt', 'gh run view 12 --log-failed', 'git log -5', 'docker logs app', 'grep -rn failed .']) project(p => {

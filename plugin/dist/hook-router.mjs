@@ -7,8 +7,8 @@
  *        +----------+-----------+------------------+
  *        |                      |                  |
  * UserPromptSubmit         PreToolUse         PostToolUse
- *   promptGuard     sinkGuard -> evaluateClaudeHook   outputGuard
- *        |           (exfil)     (write/read/commit)    (redact)
+ *   promptGuard        every guard, strongest      outputGuard
+ *        |             answer wins                  (redact)
  *        +----------+-----------+------------------+
  *                   |
  *            policy (mode, guards) -> audit log -> stdout JSON
@@ -17,28 +17,22 @@ import { isAbsolute } from 'node:path';
 import { audit } from './audit.mjs';
 import { evaluateClaudeHook, hookOutput } from './claude-hook.mjs';
 import { gitRoot } from './git.mjs';
-import { isShellTool, onlyLooks } from './shell.mjs';
 import { outputGuard, promptGuard, sinkGuard } from './guards.mjs';
-import { isPolicyFile, loadPolicy } from './policy.mjs';
+import { loadPolicy } from './policy.mjs';
 import { deleteGuard } from './delete-guard.mjs';
 import { recordTestRun, testHonestyGuard } from './test-honesty.mjs';
-import { downgradeGuard } from './downgrade-guard.mjs';
+import { equivalents } from './equivalents.mjs';
+import { lossGuard } from './loss-guard.mjs';
+import { selfGuard } from './self-guard.mjs';
+import { downgradeGuard, insecureCommand } from './downgrade-guard.mjs';
 const isRecord = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
-const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
-/** An agent edit that writes the policy file or adds an inline suppression. */
-function policyTamper(tool, input) {
-    const file = typeof input.file_path === 'string' ? input.file_path : typeof input.notebook_path === 'string' ? input.notebook_path : '';
-    if (WRITE_TOOLS.has(tool) && file && isPolicyFile(file)) {
-        return { decision: 'ask', reason: 'SafePush: the agent wants to change .safepush.json, which controls what SafePush blocks. Approve only if you asked for this change.' };
-    }
-    const text = [input.content, input.new_string, input.new_source,
-        ...(Array.isArray(input.edits) ? input.edits.map(e => isRecord(e) ? e.new_string : '') : [])]
-        .filter((v) => typeof v === 'string').join('\n');
-    const command = isShellTool(tool) && typeof input.command === 'string' ? input.command : '';
-    if ((WRITE_TOOLS.has(tool) && /safepush-ignore/.test(text)) || (/safepush-ignore|\.safepush\.json/.test(command) && !onlyLooks(tool, command))) {
-        return { decision: 'ask', reason: 'SafePush: the agent wants to add a safepush-ignore suppression or edit SafePush policy. Approve only if you asked to silence this finding.' };
-    }
-    return null;
+/** A block always wins over a question; several questions are shown together. */
+function strongest(found) {
+    const real = found.filter((d) => !!d);
+    const deny = real.find(d => d.decision === 'deny');
+    if (deny || real.length < 2)
+        return deny ?? real[0] ?? null;
+    return { decision: 'ask', reason: [...new Set(real.map(d => d.reason))].slice(0, 3).join('\n\n') };
 }
 export function routeClaudeHook(event, fallbackCwd = process.cwd()) {
     if (!isRecord(event))
@@ -60,18 +54,28 @@ export function routeClaudeHook(event, fallbackCwd = process.cwd()) {
             return policy.mode === 'audit' ? '' : JSON.stringify(blocked);
         }
         case 'PreToolUse': {
-            // The policy can switch guards off, so the agent must not change it on its own.
-            // Checked before policy.mode: even audit mode asks.
-            const tamper = policyTamper(tool, input);
-            if (tamper) {
+            // The policy can switch guards off, so the agent must not change it, or SafePush, on its own.
+            const tamper = selfGuard(tool, input, cwd);
+            // The same change through the shell or an MCP server is checked like an edit.
+            const calls = [{ tool, input }, ...equivalents(tool, input, cwd)];
+            const decision = strongest([
+                ...calls.flatMap(c => [
+                    policy.guards.sinks && c.tool === tool ? sinkGuard(tool, input) : null,
+                    policy.guards.deletes ? deleteGuard(c.tool, c.input, cwd, repo) : null,
+                    evaluateClaudeHook({ ...event, tool_name: c.tool, tool_input: c.input }, cwd),
+                    policy.guards.downgrade ? downgradeGuard(c.tool, c.input, cwd) : null,
+                    policy.guards.tests ? testHonestyGuard(c.tool, c.input, cwd, repo, String(event.session_id ?? '')) : null,
+                    c.tool !== tool ? selfGuard(c.tool, c.input, cwd) : null,
+                ]),
+                policy.guards.loss ? lossGuard(tool, input, repo) : null,
+                policy.guards.downgrade ? insecureCommand(tool, input) : null,
+                tamper,
+            ]);
+            // Even audit mode asks about tampering.
+            if (policy.mode === 'audit' && tamper) {
                 log('ask', 'policy');
                 return hookOutput(tamper);
             }
-            // Secret exfiltration and the write/read/commit checks can deny; weakening security asks.
-            const decision = (policy.guards.sinks ? sinkGuard(tool, input) : null)
-                ?? (policy.guards.deletes ? deleteGuard(tool, input, cwd) : null) ?? evaluateClaudeHook(event, cwd)
-                ?? (policy.guards.downgrade ? downgradeGuard(tool, input, cwd) : null)
-                ?? (policy.guards.tests ? testHonestyGuard(tool, input, cwd, repo, String(event.session_id ?? '')) : null);
             if (!decision)
                 return '';
             log(policy.mode === 'audit' ? 'audit' : decision.decision, 'pre-tool');
@@ -81,7 +85,7 @@ export function routeClaudeHook(event, fallbackCwd = process.cwd()) {
             return hookOutput(policy.mode === 'strict' ? { ...decision, decision: 'deny' } : decision);
         }
         case 'PostToolUse': {
-            const note = policy.guards.tests ? recordTestRun(event, tool, input, repo, false) : null;
+            const note = policy.guards.tests ? recordTestRun(event, tool, input, repo, false, cwd) : null;
             const replaced = policy.guards.output ? outputGuard(tool, event.tool_response) : null;
             if (replaced)
                 log('redact', 'output');
@@ -92,7 +96,7 @@ export function routeClaudeHook(event, fallbackCwd = process.cwd()) {
         }
         case 'PostToolUseFailure': {
             if (policy.guards.tests)
-                recordTestRun(event, tool, input, repo, true);
+                recordTestRun(event, tool, input, repo, true, cwd);
             return '';
         }
         default:
