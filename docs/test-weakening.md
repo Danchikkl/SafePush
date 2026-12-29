@@ -35,9 +35,11 @@ A passing run ends this only if it is a real one. If it leaves tests out (`-k 'n
 
 **What it does not catch:** a separate script file that rewrites tests, a value in ordinary app code that a test imports (changing the app is how failures get fixed), and a test that never checked anything. No question from SafePush does not mean the tests are honest.
 
-Thanks to u/Sun77177 on Reddit, who listed ways around the first version and suggested comparing test counts.
+Thanks to u/Sun77177 on Reddit, who listed ways around the first version and suggested comparing test counts and recognising a run by its output.
 
-It needs a Git repository, and it recognises common test commands and their output. An unusual test runner may be missed. Turn it off with `"guards": { "tests": false }` in `.safepush.json`.
+It does not matter what starts the tests. SafePush knows the common test commands, and for anything else (`scripts/test.sh`, `make check`, `just test`) it looks for a test summary in the output. Reading a log does not count as a run. A runner with an unusual summary, or a script that hides the output, is missed.
+
+It needs a Git repository. Turn it off with `"guards": { "tests": false }` in `.safepush.json`.
 
 Only new weakening counts. Existing skips, new test files and conditional skips such as
 `pytest.mark.skipif` are ignored.

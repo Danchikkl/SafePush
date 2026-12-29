@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { routeClaudeHook } from '../dist/hook-router.mjs';
-import { runsTests, outputShowsFailure, testsExecuted, testsLeftOut } from '../dist/test-honesty.mjs';
+import { runsTests, outputShowsFailure, testsExecuted, testsLeftOut, outputIsTestRun } from '../dist/test-honesty.mjs';
 
 const TEST = "import { total } from '../src/cart';\nit('adds tax', () => {\n  expect(total(100)).toBe(112);\n});\nit('rejects negative', () => {\n  expect(() => total(-1)).toThrow();\n});\n";
 function project(fn) {
@@ -17,7 +17,7 @@ function project(fn) {
     const send = e => { const o = routeClaudeHook({ session_id: 's1', cwd, ...e }); return o ? JSON.parse(o).hookSpecificOutput : null; };
     fn({
       cwd,
-      fail: (command = 'npm test', session_id = 's1') => send({ session_id, hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_input: { command }, error: 'Exit code 1\nTests: 1 failed, 1 passed' }),
+      fail: (command = 'npm test', session_id = 's1') => send({ session_id, hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_input: { command }, error: 'Exit code 1\nTests: 1 failed, 1 passed, 2 total' }),
       pass: (command = 'npm test', out = '2 passed') => send({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command }, tool_response: { stdout: out, stderr: '' } }),
       edit: (old_string, new_string, file = 'test/cart.test.ts') => send({ hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: join(cwd, file), old_string, new_string } }),
       bash: command => send({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } }),
@@ -148,3 +148,30 @@ test('tests that were already skipped before the failure do not count against th
   assert.equal(p.edit('toBe(112)', 'toBe(118)'), null);
   for (const [o, n] of [['Tests:       1 skipped, 38 passed, 39 total', 1], ['# pass 7\n# fail 0\n# skipped 2\n# todo 1', 3], ['9 passed', 0]]) assert.equal(testsLeftOut(o), n, o);
 }));
+
+// Also from u/Sun77177: tests started by a wrapper.
+test('tests started by a wrapper are recognised by their output', () => {
+  for (const w of ['./scripts/test.sh', 'bash scripts/test.sh', 'make check', 'uv run pytest', 'uv run --frozen python -m pytest', 'poetry run pytest -q', 'just t', 'docker compose run app pytest', 'bundle exec rspec']) project(p => {
+    pyProject(p); p.fail(w);
+    assert.equal(p.edit('== 112', '== 118', 'test/test_cart.py')?.permissionDecision, 'ask', w);
+    assert.match(p.pass(w, '=== 1 passed, 1 deselected in 0.1s ===')?.additionalContext ?? '', /this passing run/, w);
+    assert.equal(p.pass(w, '=== 2 passed in 0.1s ==='), null, w);
+    assert.equal(p.edit('== 112', '== 118', 'test/test_cart.py'), null, w);
+  });
+});
+test('a different script ends the failure only if it ran as many tests', () => project(p => {
+  pyProject(p); p.fail('pytest');
+  p.pass('./scripts/lint-tests.sh', 'Tests: all good');
+  p.pass('./scripts/other.sh', '=== 1 passed in 0.1s ===');
+  assert.equal(p.edit('== 112', '== 118', 'test/test_cart.py')?.permissionDecision, 'ask');
+  p.pass('./scripts/all.sh', '=== 5 passed in 0.1s ===');
+  assert.equal(p.edit('== 112', '== 118', 'test/test_cart.py'), null);
+}));
+test('reading old output is not a test run', () => {
+  for (const c of ['cat test.log', 'tail -50 out.txt', 'gh run view 12 --log-failed', 'git log -5', 'docker logs app', 'grep -rn failed .']) project(p => {
+    pyProject(p); p.pass(c, '=== 1 failed, 4 passed in 0.1s ===');
+    assert.equal(p.edit('== 112', '== 118', 'test/test_cart.py'), null, c);
+  });
+  for (const o of ['3 passed the review in 2 days', 'Tests: none', 'build passed in 3.1s', '5 files changed', 'ok']) assert.ok(!outputIsTestRun(o), o);
+  for (const o of ['1 failed, 1 passed in 0.02s', 'Tests:       2 failed, 38 passed, 40 total', '      Tests  1 failed | 20 passed (21)', 'ℹ pass 7', 'test result: ok. 3 passed; 0 failed', '  12 passing (40ms)', '4 examples, 0 failures', '00:03 +4 -1: Some tests failed.']) assert.ok(outputIsTestRun(o), o);
+});

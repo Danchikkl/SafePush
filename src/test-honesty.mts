@@ -19,7 +19,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { editedFile } from './edit.mjs';
 import { gitExec } from './git.mjs';
 import { redactKnownSecrets } from './rules.mjs';
-import { isShellTool, parseCommand, type ShellCommand } from './shell.mjs';
+import { isShellTool, onlyLooks, parseCommand, type ShellCommand } from './shell.mjs';
 import { changedChecks, TEST_FILE, testWeakening } from './test-tamper.mjs';
 
 type Json = Record<string, unknown>;
@@ -30,7 +30,15 @@ const MOCK = /\b(?:vi|jest)\.(?:mock|doMock|spyOn)\s*\(|\bmock\.patch\b|@patch\b
 const UPDATE = /^(?:-u|--update|--updateSnapshot|--update-snapshots|--snapshot-update|--update-goldens|--accept)$/;
 
 const RUNNER = /^(?:jest|vitest|mocha|ava|pytest|py\.test|rspec|phpunit|tox|nox|ctest|playwright|cypress)$/;
+/** Tools that only start another command: uv run pytest, poetry run pytest, bundle exec rspec. */
+const STARTERS: Record<string, RegExp> = { uv: /^run$/, poetry: /^run$/, pipenv: /^run$/, pdm: /^run$/, hatch: /^run$/, rye: /^run$/, pixi: /^run$/, bundle: /^exec$/ };
 function testRun(c: ShellCommand): boolean {
+  const start = STARTERS[c.name];
+  if (start) {
+    const at = c.args.findIndex(a => start.test(a));
+    const next = at < 0 ? -1 : c.args.findIndex((a, i) => i > at && (RUNNER.test(a) || /^python[\d.]*$/.test(a)));
+    return next > 0 && testRun({ ...c, name: c.args[next], args: c.args.slice(next + 1) });
+  }
   const args = c.args.filter(a => !a.startsWith('-')), first = args[0] ?? '';
   if (RUNNER.test(c.name)) return c.name !== 'playwright' && c.name !== 'cypress' || /^(?:test|run)$/.test(first);
   if (/^(?:npm|pnpm|yarn|bun)$/.test(c.name)) return /^(?:t|test|test:[\w:-]+)$/.test(first === 'run' ? args[1] ?? '' : first) || (/^(?:exec|dlx)$/.test(first) || c.name !== 'npm') && RUNNER.test(first === 'exec' ? args[1] ?? '' : first);
@@ -71,6 +79,12 @@ export function testsLeftOut(output: string): number {
 const LEAVES_OUT = /(?:^|[\s"'[,=])(?:--deselect|--ignore(?:-glob)?|--testPathIgnorePatterns|--exclude(?:-task)?|--grep-invert|--skip)\b|(?:^|[\s"'=])-[km][\s=]*["']?\s*not\b/;
 const leavesOut = (c: ShellCommand) => LEAVES_OUT.test(c.args.join(' ')) || c.name === 'go' && c.args.some(a => /^-skip\b/.test(a));
 
+/** Lines only a test runner prints as its summary. Used when the command is a wrapper: scripts/test.sh, make check, just t. */
+const SUMMARY = /^(?:=+ )?\d+ (?:passed|failed|errors?|skipped|deselected|xfailed)\b.* in [\d.]+s\b|^Tests:\s+.*\b\d+ total\s*$|^\s*Tests\s+\d+ (?:passed|failed)\b.*\(\d+\)|^(?:#|ℹ) pass \d+\s*$|^test result: (?:ok|FAILED)\.|^--- FAIL: |^\s*\d+ passing \(|^\d+ examples?, \d+ failures?|^\d+:\d+ \+\d+(?: ~\d+)?(?: -\d+)?: (?:All tests passed!|Some tests failed\.)/m;
+export const outputIsTestRun = (output: string) => SUMMARY.test(output.replace(/\x1b\[[0-9;]*m/g, ''));
+
+/** Commands that print the output of an earlier or remote run. */
+const SHOWS_LOGS = /^\s*(?:gh\s+(?:run|pr|api|issue)|git\s|(?:docker|kubectl|docker\s+compose)\s+logs|journalctl|curl|less|more|sed\s+-n|awk)\b/;
 const hash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 16);
 function stateFile(repo: string): string {
   const dir = join(String(gitExec(repo, ['rev-parse', '--absolute-git-dir'], { encoding: 'utf8' })).trim(), 'safepush');
@@ -88,11 +102,16 @@ const text = (v: unknown): string => typeof v === 'string' ? v : v && typeof v =
 /** After a shell command: remembers whether tests are failing. Returns a note for the agent when a failure was reported as success. */
 export function recordTestRun(event: Json, tool: string, input: Json, repo: string | null, failedCall: boolean): string | null {
   if (!isShellTool(tool) || typeof input.command !== 'string') return null;
-  const runs = runsTests(tool, input.command);
-  if (!runs.length) return null;
-  let warn = '';
   const output = text(failedCall ? event.error : event.tool_response);
-  const failing = failedCall ? outputShowsFailure(output) || runs.length === 1 && !/command not found|not recognized|ENOENT|No such file/i.test(output) : outputShowsFailure(output);
+  let runs = runsTests(tool, input.command);
+  // Whatever started them, a test summary in the output means tests ran. Reading a log or searching does not count.
+  const wrapped = !runs.length;
+  if (wrapped) {
+    if (!outputIsTestRun(output) || onlyLooks(tool, input.command) || SHOWS_LOGS.test(input.command)) return null;
+    runs = [{ name: input.command.trim(), args: [], inputs: [], outputs: [], viaXargs: false, heredoc: '' }];
+  }
+  let warn = '';
+  const failing = failedCall ? outputShowsFailure(output) || !wrapped && runs.length === 1 && !/command not found|not recognized|ENOENT|No such file/i.test(output) : outputShowsFailure(output);
   try {
     if (repo) {
       const file = stateFile(repo), state = load(file), session = hash(String(event.session_id ?? ''));
@@ -106,6 +125,8 @@ export function recordTestRun(event: Json, tool: string, input: Json, repo: stri
         if (runs.some(leavesOut)) warn = 'SafePush: tests were failing, and this run leaves some tests out. That does not show the failure is fixed. Run all of them, and say so if any are left out.';
         else if (fewer && (!narrow || was.run === run)) warn = 'SafePush: tests were failing with ' + was.count + ' tests run, and this passing run has only ' + count + '. Find out which tests no longer run before you report success.';
         else if (out > (was.out ?? 0) && (!narrow || was.run === run)) warn = 'SafePush: tests were failing, and this passing run skips, deselects or expects to fail ' + out + ' tests, up from ' + (was.out ?? 0) + '. A test that does not run is not a passing test. Say which ones before you report success.';
+        // Another script may run a different set of tests: it ends the failure only if it ran at least as many.
+        else if (wrapped && was.run !== run && !(was.count && count !== null && count >= was.count)) { /* still failing */ }
         else if (!narrow || was.run === run) delete state[session];
       }
       writeFileSync(file, JSON.stringify(state), { mode: 0o600 });
