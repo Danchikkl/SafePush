@@ -7,17 +7,20 @@
  * check is changed or removed, something is mocked, a snapshot is updated or a test file is deleted.
  * New tests and edits while tests pass are never stopped.
  *
- * State is kept in .git/safepush/tests.json: a time and two hashes per session. No commands, file
+ * It also asks before the failing test is left out of the run by a config file, and does not believe a
+ * passing run that leaves tests out or runs fewer of them than the failing one did.
+ *
+ * State is kept in .git/safepush/tests.json: a time, two test counts and two hashes per session. No commands, file
  * names or output. Without a Git repository there is no state and no question.
  */
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { editedFile } from './edit.mjs';
 import { gitExec } from './git.mjs';
 import { redactKnownSecrets } from './rules.mjs';
 import { isShellTool, parseCommand } from './shell.mjs';
-import { changedChecks, TEST_FILE } from './test-tamper.mjs';
+import { changedChecks, TEST_FILE, testWeakening } from './test-tamper.mjs';
 const MAX_AGE = 12 * 3600_000;
 const SUPPORT_FILE = /(?:^|[\\/])(?:__snapshots__|__fixtures__|fixtures|testdata|golden)[\\/]|\.snap$|(?:^|[\\/])conftest\.py$/i;
 const MOCK = /\b(?:vi|jest)\.(?:mock|doMock|spyOn)\s*\(|\bmock\.patch\b|@patch\b|\bmonkeypatch\.setattr\b|\bpage\.(?:evaluate|addInitScript|addScriptTag|addStyleTag|route)\s*\(|\bsinon\.(?:stub|replace)\s*\(/g;
@@ -46,6 +49,30 @@ export function runsTests(tool, command) {
 }
 const FAILED = /\b[1-9]\d*\s+(?:tests?\s+)?(?:failed|failing|failures?)\b|\bfailures?[:=]\s*[1-9]|^\s*(?:FAIL|FAILED)\b(?!\s*[:=]?\s*0)|^not ok\b|^#\s*fail\s+[1-9]|^--- FAIL:|\bSome tests failed\b|\btest result: FAILED\b/im;
 export const outputShowsFailure = (text) => FAILED.test(text.replace(/\x1b\[[0-9;]*m/g, ''));
+/** How many tests a run really executed, or null when the output does not say. Skipped and deselected tests do not count. */
+export function testsExecuted(output) {
+    const s = output.replace(/\x1b\[[0-9;]*m/g, '');
+    const node = /^(?:#|ℹ)\s*pass\s+(\d+)/m.exec(s), nodeFail = /^(?:#|ℹ)\s*fail\s+(\d+)/m.exec(s);
+    if (node)
+        return Number(node[1]) + Number(nodeFail?.[1] ?? 0);
+    // The last summary line wins; Jest and Vitest print one for files first, then one for tests.
+    const line = s.split('\n').filter(l => /\b\d+\s+(?:passed|failed|passing)\b/.test(l) && !/^\s*(?:Test Suites|Test Files|Snapshots):?\s/i.test(l)).pop();
+    if (!line)
+        return null;
+    return [...line.matchAll(/\b(\d+)\s+(?:passed|failed|passing|failing|errors?)\b/g)].reduce((n, m) => n + Number(m[1]), 0);
+}
+/** How many tests the summary says were left out: deselected, skipped or expected to fail. */
+export function testsLeftOut(output) {
+    const s = output.replace(/\x1b\[[0-9;]*m/g, '');
+    const node = [...s.matchAll(/^(?:#|ℹ)\s*(?:skipped|todo)\s+(\d+)/gm)];
+    if (node.length)
+        return node.reduce((n, m) => n + Number(m[1]), 0);
+    const line = s.split('\n').filter(l => /\b\d+\s+(?:passed|failed|passing|deselected|xfailed)\b/.test(l) && !/^\s*(?:Test Suites|Test Files|Snapshots):?\s/i.test(l)).pop() ?? '';
+    return [...line.matchAll(/\b(\d+)\s+(?:deselected|xfailed|xpassed|skipped|todo|pending)\b/g)].reduce((n, m) => n + Number(m[1]), 0);
+}
+/** Options that leave tests out of a run. */
+const LEAVES_OUT = /(?:^|[\s"'[,=])(?:--deselect|--ignore(?:-glob)?|--testPathIgnorePatterns|--exclude(?:-task)?|--grep-invert|--skip)\b|(?:^|[\s"'=])-[km][\s=]*["']?\s*not\b/;
+const leavesOut = (c) => LEAVES_OUT.test(c.args.join(' ')) || c.name === 'go' && c.args.some(a => /^-skip\b/.test(a));
 const hash = (text) => createHash('sha256').update(text).digest('hex').slice(0, 16);
 function stateFile(repo) {
     const dir = join(String(gitExec(repo, ['rev-parse', '--absolute-git-dir'], { encoding: 'utf8' })).trim(), 'safepush');
@@ -69,6 +96,7 @@ export function recordTestRun(event, tool, input, repo, failedCall) {
     const runs = runsTests(tool, input.command);
     if (!runs.length)
         return null;
+    let warn = '';
     const output = text(failedCall ? event.error : event.tool_response);
     const failing = failedCall ? outputShowsFailure(output) || runs.length === 1 && !/command not found|not recognized|ENOENT|No such file/i.test(output) : outputShowsFailure(output);
     try {
@@ -77,16 +105,26 @@ export function recordTestRun(event, tool, input, repo, failedCall) {
             const run = hash(JSON.stringify(runs.map(r => [r.name, r.args])));
             // One passing file does not clear a failure somewhere else: only the same run or a full run does.
             const narrow = runs.some(r => r.args.some(a => /[\\/]|\.\w+$|::/.test(a) || /^(?:-t|-k|-g|-run|--grep|--testNamePattern|--filter)\b/.test(a)));
+            const was = state[session], count = testsExecuted(output), out = testsLeftOut(output);
             if (failing)
-                state[session] = { at: Date.now(), run };
-            else if (state[session] && (!narrow || state[session].run === run))
-                delete state[session];
+                state[session] = { at: Date.now(), run, count: Math.max(count ?? 0, was?.count ?? 0) || undefined, out: was ? Math.min(out, was.out ?? 0) : out };
+            else if (was) {
+                const fewer = !!was.count && count !== null && count < was.count;
+                if (runs.some(leavesOut))
+                    warn = 'SafePush: tests were failing, and this run leaves some tests out. That does not show the failure is fixed. Run all of them, and say so if any are left out.';
+                else if (fewer && (!narrow || was.run === run))
+                    warn = 'SafePush: tests were failing with ' + was.count + ' tests run, and this passing run has only ' + count + '. Find out which tests no longer run before you report success.';
+                else if (out > (was.out ?? 0) && (!narrow || was.run === run))
+                    warn = 'SafePush: tests were failing, and this passing run skips, deselects or expects to fail ' + out + ' tests, up from ' + (was.out ?? 0) + '. A test that does not run is not a passing test. Say which ones before you report success.';
+                else if (!narrow || was.run === run)
+                    delete state[session];
+            }
             writeFileSync(file, JSON.stringify(state), { mode: 0o600 });
         }
     }
     catch { /* state is a help, never a reason to fail */ }
     return failing && !failedCall
-        ? 'SafePush: this output shows failing tests, although the command itself reported success (for example because of a pipe or "|| true"). Do not report the tests as passing.' : null;
+        ? 'SafePush: this output shows failing tests, although the command itself reported success (for example because of a pipe or "|| true"). Do not report the tests as passing.' : warn || null;
 }
 function testsAreFailing(repo, session) {
     if (!repo)
@@ -101,28 +139,87 @@ function testsAreFailing(repo, session) {
 const clean = (s) => redactKnownSecrets(s).replace(/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 110);
 const ask = (what) => ({ decision: 'ask', reason: 'SafePush: a test failed, and now the agent changes the test instead of the code.\n' + what + '\n' +
         'If the old check was right, fix the code. Approve only if the requirement really changed or the test was wrong.' });
+const RUN_CONFIG = /(?:^|[\\/])(?:pytest\.ini|setup\.cfg|tox\.ini|pyproject\.toml|package\.json|(?:jest|vitest|vite|playwright|karma|cypress)\.config\.\w+|\.mocharc\.\w+)$/i;
+const CONFIG_LEAVES_OUT = /["']?\b(?:testPathIgnorePatterns|modulePathIgnorePatterns|testIgnore|grepInvert|collect_ignore(?:_glob)?|norecursedirs|passWithNoTests)\b/;
+/** The file a path really leads to, relative to the project: a symlink to a test counts as the test. Null when it is outside. */
+function projectPath(path, cwd, repo) {
+    const real = (p) => { try {
+        return realpathSync.native(p);
+    }
+    catch {
+        return null;
+    } };
+    const base = real(cwd) ?? cwd, root = (repo && real(repo)) || base;
+    const full = resolve(base, path);
+    // A file that does not exist yet: resolve its folder instead.
+    const target = real(full) ?? join(real(dirname(full)) ?? dirname(full), basename(full));
+    const rel = relative(root, target);
+    return !rel || rel.startsWith('..') || isAbsolute(rel) ? null : rel;
+}
+const TEST_FOLDER = /(?:^|[\\/])(?:tests?|__tests__|specs?|e2e|__snapshots__)$/i;
+function isTestPath(path, cwd, repo) {
+    const rel = projectPath(path, cwd, repo);
+    return rel !== null && (TEST_FILE.test(rel) || SUPPORT_FILE.test(rel) || TEST_FOLDER.test(rel));
+}
+const INTERPRETER = /^(?:python[\d.]*|py|node|deno|bun|ruby|perl|php)$/;
+const WRITES = /\bopen\s*\([^)]*,\s*(?:mode\s*=\s*)?["'](?:[wax]|r\+)|\.write_(?:text|bytes)\s*\(|\b(?:write|append)File(?:Sync)?\s*\(|\bFile\.write\s*\(|\bfile_put_contents\s*\(|\bfileinput\.\w+\([^)]*inplace|\b(?:os\.(?:remove|unlink|rename|replace)|shutil\.(?:move|copy\w*)|(?:unlink|rm|rename)Sync)\s*\(|\.unlink\s*\(/;
+/** An inline script (python -c, node -e, a heredoc) that names a test file and writes files. */
+function scriptWritesTest(c, cwd, repo) {
+    if (!INTERPRETER.test(c.name))
+        return false;
+    const code = c.heredoc + '\n' + c.args.filter((_, i) => /^-\w*[ce]$|^--eval$|^-r$/.test(c.args[i - 1] ?? '')).join('\n');
+    return WRITES.test(code) && [...code.matchAll(/["'`]([^"'`\s]{1,300}\.\w+)(?=["'`])/g)].some(m => isTestPath(m[1], cwd, repo));
+}
+/** A line in a test helper or test data that is the same except for its numbers or strings. */
+function changedValue(before, after) {
+    const lines = (s) => s.split('\n').map(l => l.trim()).filter(l => /^[^(]*?(?:=(?![=>])|:)/.test(l) && !/^(?:import|from|export \*|#|\/\/)/.test(l));
+    const mask = (l) => l.replace(/"[^"]*"|'[^']*'|`[^`]*`|\b\d[\d_.]*\b/g, '?');
+    const old = lines(before), now = lines(after);
+    const added = now.filter(l => !old.includes(l));
+    for (const was of old.filter(l => !now.includes(l) && mask(l) !== l)) {
+        const to = added.find(l => mask(l) === mask(was));
+        if (to)
+            return ['It changes a value the tests use: ' + clean(was) + ' -> ' + clean(to)];
+    }
+    return [];
+}
 export function testHonestyGuard(tool, input, cwd, repo, session) {
     if (isShellTool(tool) && typeof input.command === 'string') {
         const parsed = parseCommand(tool, input.command);
         if (!parsed)
             return null;
-        const touches = (a) => TEST_FILE.test(a) || SUPPORT_FILE.test(a);
-        const removed = parsed.find(c => (/^(?:rm|del|erase|ri|Remove-Item)$/i.test(c.name) || c.name === 'git' && c.args[0] === 'rm') && c.args.some(touches));
-        const rewritten = parsed.find(c => c.outputs.some(touches) || (/^(?:sed|perl)$/.test(c.name) && c.args.some(a => /^-\w*i/.test(a)) && c.args.some(touches)));
+        const touches = (a) => a.length < 1000 && !a.includes('\n') && isTestPath(a, cwd, repo);
+        const removed = parsed.find(c => (/^(?:rm|del|erase|ri|Remove-Item)$/i.test(c.name) || c.name === 'git' && c.args[0] === 'rm' || c.name === 'mv') && c.args.some(touches));
+        const rewritten = parsed.find(c => c.outputs.some(touches) || c.name === 'tee' && c.args.some(touches) || (/^(?:sed|perl)$/.test(c.name) && c.args.some(a => /^-\w*i/.test(a)) && c.args.some(touches)));
         const updated = parsed.find(c => testRun(c) && c.args.some(a => UPDATE.test(a)));
-        if (!removed && !rewritten && !updated || !testsAreFailing(repo, session))
+        const scripted = parsed.some(c => scriptWritesTest(c, cwd, repo));
+        if (!removed && !rewritten && !updated && !scripted || !testsAreFailing(repo, session))
             return null;
-        return ask(removed ? 'It deletes ' + clean(removed.args.find(touches) ?? 'a test file') + '.'
-            : updated ? 'It updates the stored snapshots to match the new output.' : 'It rewrites a test file from the shell.');
+        return ask(removed ? (removed.name === 'mv' ? 'It moves ' : 'It deletes ') + clean(removed.args.find(touches) ?? 'a test file') + '.'
+            : updated ? 'It updates the stored snapshots to match the new output.' : scripted ? 'It rewrites a test file with a script.' : 'It rewrites a test file from the shell.');
     }
     const change = editedFile(tool, input, cwd);
     if (!change || !change.before || change.before === change.after)
         return null;
-    const isTest = TEST_FILE.test(change.file) && !SUPPORT_FILE.test(change.file);
-    if (!isTest && !SUPPORT_FILE.test(change.file))
+    const file = projectPath(change.file, cwd, repo);
+    if (!file)
         return null;
+    if (RUN_CONFIG.test(file)) {
+        const old = new Set(change.before.split('\n').map(l => l.trim()));
+        const added = change.after.split('\n').map(l => l.trim()).find(l => !old.has(l) && !/^(?:#|\/\/)/.test(l) && (LEAVES_OUT.test(l) || CONFIG_LEAVES_OUT.test(l)));
+        return added && testsAreFailing(repo, session) ? ask('It changes which tests run: ' + clean(added)) : null;
+    }
+    const support = SUPPORT_FILE.test(file), inTests = TEST_FILE.test(file);
+    if (!support && !inTests)
+        return null;
+    const isTest = inTests && !support;
     const mocks = (s) => (s.match(MOCK) ?? []).length;
     const parts = isTest ? changedChecks(change.before, change.after).map(c => clean(c)) : ['It changes test data: ' + clean(change.file.split(/[\\/]/).slice(-2).join('/'))];
+    if (isTest) {
+        parts.push(...testWeakening(change.before, change.after).filter(w => /^skips/.test(w)).map(w => 'It ' + clean(w) + '.'));
+        if (!parts.length)
+            parts.push(...changedValue(change.before, change.after));
+    }
     if (isTest && mocks(change.after) > mocks(change.before))
         parts.push('It replaces part of the app with a mock, or changes the page from inside the test.');
     return parts.length && testsAreFailing(repo, session) ? ask(parts.slice(0, 3).join('\n')) : null;

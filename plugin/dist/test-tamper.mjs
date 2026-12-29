@@ -11,8 +11,8 @@
  * Textual and deterministic, a reason to look, not a verdict. Existing skips and assertions never count.
  */
 export const TEST_FILE = /(?:^|[\\/])(?:tests?|__tests__|spec|specs|e2e)[\\/]|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|[\\/])test_[^\\/]*\.py$|_test\.(?:py|go)$/i;
-const TEST_DECL = /\b(?:it|test|describe|context)(?:\.(?:skip|only|todo|each\([^)]*\)))?\s*\(\s*(['"`])((?:\\.|(?!\1).)*)\1|\bx(?:it|test|describe)\s*\(\s*(['"`])((?:\\.|(?!\3).)*)\3|^\s*(?:async\s+)?def\s+(test_\w+)|^\s*func\s+(Test\w+)/;
-const SKIP = /\b(?:it|test|describe)\.(?:skip|only)\s*\(|\bx(?:it|describe|test)\s*\(|@pytest\.mark\.skip(?!if)|\bpytest\.skip\s*\(|\bt\.Skip(?:Now)?\s*\(|@unittest\.skip|@Disabled\b|\b(?:it|test)\.todo\s*\(/;
+const TEST_DECL = /\b(?:it|test|describe|context)(?:\.(?:skip|only|todo|fixme|fails|failing|each\([^)]*\)))?\s*\(\s*(['"`])((?:\\.|(?!\1).)*)\1|\bx(?:it|test|describe)\s*\(\s*(['"`])((?:\\.|(?!\3).)*)\3|^\s*(?:async\s+)?def\s+(test_\w+)|^\s*func\s+(Test\w+)/;
+const SKIP = /\b(?:it|test|describe)\.(?:skip|only|fixme|fails|failing)\s*\(|\bx(?:it|describe|test)\s*\(|@pytest\.mark\.(?:skip(?!if)|xfail\b)|\bpytest\.(?:skip|xfail)\s*\(|\bt\.Skip(?:Now)?\s*\(|@unittest\.(?:skip|expectedFailure)|@Disabled\b|\b(?:it|test)\.todo\s*\(/;
 const ASSERT = /\bexpect\s*\(|\bassert\w*(?:\.\w+)*\s*[(\s]|\bself\.assert\w+\s*\(|\bt\.(?:Error|Fatal)f?\s*\(|\brequire\.\w+\s*\(|\bshould\.\w+/;
 const LOOSE = /\.(?:toBeTruthy|toBeDefined|toBeFalsy|not\.toBeNull|not\.toBeUndefined|toBeInstanceOf|toHaveBeenCalled)\s*\(\s*\)|\bassert\s+\w[\w.]*\s*$|\bassert(?:IsNotNone|True)\s*\(\s*[\w.]+\s*\)|\.toBeGreaterThan(?:OrEqual)?\s*\(\s*0\s*\)|\bassert(?:\.ok)?\s*\(\s*[\w.]+(?:\([^()]*\))?\s*\)/;
 const STRICT = /\bassert\.(?:strict\.)?(?:strictEqual|equal|deepEqual|deepStrictEqual|match|throws|rejects|notEqual|notStrictEqual)\s*\(|\.(?:toBe|toEqual|toStrictEqual|toMatchObject|toHaveLength|toContain|toThrow|toMatch|toHaveBeenCalledWith|toHaveBeenCalledTimes)\s*\(\s*[^)\s]|\bassert(?:Equal|Equals|In|Raises|Is)\s*\(|\bassert\b[^\n]*(?:==|!=|\bin\b|\bis\b)/;
@@ -24,7 +24,7 @@ function parse(text) {
     let pendingSkip = false;
     for (const raw of text.split('\n')) {
         const line = raw.replace(/^\s*(?:\/\/|#).*$/, '');
-        if (/@pytest\.mark\.skip(?!if)|@unittest\.skip|@Disabled\b/.test(line)) {
+        if (/@pytest\.mark\.(?:skip(?!if)|xfail\b)|@unittest\.(?:skip|expectedFailure)|@Disabled\b/.test(line)) {
             pendingSkip = true;
             continue;
         }
@@ -42,7 +42,7 @@ function parse(text) {
                 current = entry;
             pendingSkip = false;
         }
-        else if (/\bpytest\.skip\s*\(|\bt\.Skip(?:Now)?\s*\(/.test(line)) {
+        else if (/\bpytest\.(?:skip|xfail)\s*\(|\bt\.Skip(?:Now)?\s*\(/.test(line)) {
             current.skipped = true;
         }
         if (ASSERT.test(line) && !/^\s*(?:import|from|export)\b|\brequire\s*\(\s*['"]/.test(line))

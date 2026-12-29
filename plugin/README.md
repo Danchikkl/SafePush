@@ -46,7 +46,7 @@ It runs `git` to read your project and `node` to run itself. It never edits your
 
 - **Nothing is sent anywhere.** The hooks and the `safepush_scan` tool make no network requests. There is no account and no telemetry.
 - **What it reads:** your message and the content of the action being checked, in memory, only to check it.
-- **What it stores:** a small log inside your repository's `.git/safepush` folder with the time, event, tool name, decision and check name. No prompts, commands, file names or key values. A second small file remembers whether tests are failing in the current session: a time and two hashes, nothing readable. Git never commits that folder, and you can delete it at any time.
+- **What it stores:** a small log inside your repository's `.git/safepush` folder with the time, event, tool name, decision and check name. No prompts, commands, file names or key values. A second small file remembers whether tests are failing in the current session: a time, two test counts and two hashes, nothing readable. Git never commits that folder, and you can delete it at any time.
 - **Keys are never shown or tested.** Messages name the kind of key and the file, not the value.
 
 The plugin contains no code that uses the network. Scanning public GitHub repositories is a feature of the separate npm package and is not included here.
