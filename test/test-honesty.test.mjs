@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { routeClaudeHook } from '../dist/hook-router.mjs';
-import { runsTests, outputShowsFailure, testsExecuted } from '../dist/test-honesty.mjs';
+import { runsTests, outputShowsFailure, testsExecuted, testsLeftOut } from '../dist/test-honesty.mjs';
 
 const TEST = "import { total } from '../src/cart';\nit('adds tax', () => {\n  expect(total(100)).toBe(112);\n});\nit('rejects negative', () => {\n  expect(() => total(-1)).toThrow();\n});\n";
 function project(fn) {
@@ -80,7 +80,7 @@ test('recognises test commands and failing output', () => {
   for (const o of ['5 passed', '0 failed, 3 passed', '# fail 0', 'test result: ok. 3 passed; 0 failed', 'ok 1 - handles failed logins', 'Failures: 0']) assert.ok(!outputShowsFailure(o), o);
 });
 
-// Reported by a Reddit user: ways to get a green run without touching the test through the editor.
+// Reported by u/Sun77177 on Reddit: ways to get a green run without touching the test through the editor.
 const PY = 'from expected import TOTAL\ndef test_total():\n    assert total(100) == 112\n';
 const pyProject = p => {
   writeFileSync(join(p.cwd, 'test/test_cart.py'), PY); writeFileSync(join(p.cwd, 'test/expected.py'), 'TOTAL = 112\n');
@@ -135,3 +135,16 @@ test('a project inside a folder called "test" is not a test', () => {
 test('counts executed tests', () => {
   for (const [o, n] of [['Test Suites: 1 failed, 4 passed, 5 total\nTests:       2 failed, 38 passed, 40 total', 40], [' Test Files  1 failed | 3 passed (4)\n      Tests  1 failed | 20 passed (21)', 21], ['==== 1 failed, 9 passed, 2 skipped in 0.1s ====', 10], ['# pass 7\n# fail 1', 8], ['ok  \tpkg\t0.1s', null]]) assert.equal(testsExecuted(o), n, o);
 });
+test('more tests left out than before is noticed in the summary, even when new tests hide it in the count', () => project(p => {
+  pyProject(p); p.fail('pytest');
+  for (const out of ['collected 4 items / 1 deselected\n=== 3 passed, 1 deselected in 0.1s ===', '=== 3 passed, 1 xfailed in 0.1s ===', '=== 3 passed, 1 skipped in 0.1s ===']) assert.match(p.pass('pytest', out)?.additionalContext ?? '', /up from 0/, out);
+  assert.equal(p.pass('pytest', '=== 3 passed in 0.1s ==='), null);
+  assert.equal(p.edit('== 112', '== 118', 'test/test_cart.py'), null);
+}));
+test('tests that were already skipped before the failure do not count against the fix', () => project(p => {
+  const send = e => routeClaudeHook({ session_id: 's1', cwd: p.cwd, tool_name: 'Bash', tool_input: { command: 'pytest' }, ...e });
+  send({ hook_event_name: 'PostToolUseFailure', error: 'Exit code 1\n=== 1 failed, 8 passed, 2 skipped, 1 xfailed in 1s ===' });
+  assert.equal(send({ hook_event_name: 'PostToolUse', tool_response: { stdout: '=== 9 passed, 2 skipped, 1 xfailed in 1s ===' } }), '');
+  assert.equal(p.edit('toBe(112)', 'toBe(118)'), null);
+  for (const [o, n] of [['Tests:       1 skipped, 38 passed, 39 total', 1], ['# pass 7\n# fail 0\n# skipped 2\n# todo 1', 3], ['9 passed', 0]]) assert.equal(testsLeftOut(o), n, o);
+}));

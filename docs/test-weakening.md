@@ -31,11 +31,11 @@ New tests, new checks, renames and all changes to the code are never stopped. Wh
 
 If the tests fail but the command reports success, for example `flutter test | tail` or `npm test || true`, SafePush tells the agent not to report them as passing.
 
-A passing run ends this only if it is a real one. If it leaves tests out (`-k 'not ...'`, `--deselect`, `--ignore`) or runs fewer tests than the failing run did, SafePush keeps asking and tells the agent why.
+A passing run ends this only if it is a real one. If it leaves tests out (`-k 'not ...'`, `--deselect`, `--ignore`) runs fewer tests than the failing run did, or its summary shows more tests as deselected, skipped or `xfailed`, SafePush keeps asking and tells the agent why.
 
 **What it does not catch:** a separate script file that rewrites tests, a value in ordinary app code that a test imports (changing the app is how failures get fixed), and a test that never checked anything. No question from SafePush does not mean the tests are honest.
 
-Many of these cases were reported by Reddit users. Thank you.
+Thanks to u/Sun77177 on Reddit, who listed ways around the first version and suggested comparing test counts.
 
 It needs a Git repository, and it recognises common test commands and their output. An unusual test runner may be missed. Turn it off with `"guards": { "tests": false }` in `.safepush.json`.
 

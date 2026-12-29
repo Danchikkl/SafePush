@@ -10,7 +10,7 @@
  * It also asks before the failing test is left out of the run by a config file, and does not believe a
  * passing run that leaves tests out or runs fewer of them than the failing one did.
  *
- * State is kept in .git/safepush/tests.json: a time, a test count and two hashes per session. No commands, file
+ * State is kept in .git/safepush/tests.json: a time, two test counts and two hashes per session. No commands, file
  * names or output. Without a Git repository there is no state and no question.
  */
 import { createHash } from 'node:crypto';
@@ -61,6 +61,15 @@ export function testsExecuted(output) {
         return null;
     return [...line.matchAll(/\b(\d+)\s+(?:passed|failed|passing|failing|errors?)\b/g)].reduce((n, m) => n + Number(m[1]), 0);
 }
+/** How many tests the summary says were left out: deselected, skipped or expected to fail. */
+export function testsLeftOut(output) {
+    const s = output.replace(/\x1b\[[0-9;]*m/g, '');
+    const node = [...s.matchAll(/^(?:#|ℹ)\s*(?:skipped|todo)\s+(\d+)/gm)];
+    if (node.length)
+        return node.reduce((n, m) => n + Number(m[1]), 0);
+    const line = s.split('\n').filter(l => /\b\d+\s+(?:passed|failed|passing|deselected|xfailed)\b/.test(l) && !/^\s*(?:Test Suites|Test Files|Snapshots):?\s/i.test(l)).pop() ?? '';
+    return [...line.matchAll(/\b(\d+)\s+(?:deselected|xfailed|xpassed|skipped|todo|pending)\b/g)].reduce((n, m) => n + Number(m[1]), 0);
+}
 /** Options that leave tests out of a run. */
 const LEAVES_OUT = /(?:^|[\s"'[,=])(?:--deselect|--ignore(?:-glob)?|--testPathIgnorePatterns|--exclude(?:-task)?|--grep-invert|--skip)\b|(?:^|[\s"'=])-[km][\s=]*["']?\s*not\b/;
 const leavesOut = (c) => LEAVES_OUT.test(c.args.join(' ')) || c.name === 'go' && c.args.some(a => /^-skip\b/.test(a));
@@ -96,15 +105,17 @@ export function recordTestRun(event, tool, input, repo, failedCall) {
             const run = hash(JSON.stringify(runs.map(r => [r.name, r.args])));
             // One passing file does not clear a failure somewhere else: only the same run or a full run does.
             const narrow = runs.some(r => r.args.some(a => /[\\/]|\.\w+$|::/.test(a) || /^(?:-t|-k|-g|-run|--grep|--testNamePattern|--filter)\b/.test(a)));
-            const was = state[session], count = testsExecuted(output);
+            const was = state[session], count = testsExecuted(output), out = testsLeftOut(output);
             if (failing)
-                state[session] = { at: Date.now(), run, count: Math.max(count ?? 0, was?.count ?? 0) || undefined };
+                state[session] = { at: Date.now(), run, count: Math.max(count ?? 0, was?.count ?? 0) || undefined, out: was ? Math.min(out, was.out ?? 0) : out };
             else if (was) {
                 const fewer = !!was.count && count !== null && count < was.count;
                 if (runs.some(leavesOut))
                     warn = 'SafePush: tests were failing, and this run leaves some tests out. That does not show the failure is fixed. Run all of them, and say so if any are left out.';
                 else if (fewer && (!narrow || was.run === run))
                     warn = 'SafePush: tests were failing with ' + was.count + ' tests run, and this passing run has only ' + count + '. Find out which tests no longer run before you report success.';
+                else if (out > (was.out ?? 0) && (!narrow || was.run === run))
+                    warn = 'SafePush: tests were failing, and this passing run skips, deselects or expects to fail ' + out + ' tests, up from ' + (was.out ?? 0) + '. A test that does not run is not a passing test. Say which ones before you report success.';
                 else if (!narrow || was.run === run)
                     delete state[session];
             }
