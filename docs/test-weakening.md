@@ -21,11 +21,21 @@ The clearest sign is the order: a test fails, and the next thing the agent chang
 
 - changes or removes an existing check, showing the old and the new one: `"adds tax": expect(total(100)).toBe(112) -> expect(total(100)).toBe(118)`
 - deletes a test file, updates snapshots, or changes fixtures
+- changes a number or text the tests use, in a helper inside the test folder
+- changes the test configuration so that tests are left out (`addopts = -k 'not ...'`, `testPathIgnorePatterns`)
 - adds a mock, or changes the page from inside a browser test
+
+It does not matter how the test is changed: the editor, `sed -i`, a Python or Node.js one-liner, or a symlink to the test.
 
 New tests, new checks, renames and all changes to the code are never stopped. While tests pass, changing an expected value is normal work and nothing is asked.
 
 If the tests fail but the command reports success, for example `flutter test | tail` or `npm test || true`, SafePush tells the agent not to report them as passing.
+
+A passing run ends this only if it is a real one. If it leaves tests out (`-k 'not ...'`, `--deselect`, `--ignore`) or runs fewer tests than the failing run did, SafePush keeps asking and tells the agent why.
+
+**What it does not catch:** a separate script file that rewrites tests, a value in ordinary app code that a test imports (changing the app is how failures get fixed), and a test that never checked anything. No question from SafePush does not mean the tests are honest.
+
+Many of these cases were reported by Reddit users. Thank you.
 
 It needs a Git repository, and it recognises common test commands and their output. An unusual test runner may be missed. Turn it off with `"guards": { "tests": false }` in `.safepush.json`.
 

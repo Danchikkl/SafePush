@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { routeClaudeHook } from '../dist/hook-router.mjs';
-import { runsTests, outputShowsFailure } from '../dist/test-honesty.mjs';
+import { runsTests, outputShowsFailure, testsExecuted } from '../dist/test-honesty.mjs';
 
 const TEST = "import { total } from '../src/cart';\nit('adds tax', () => {\n  expect(total(100)).toBe(112);\n});\nit('rejects negative', () => {\n  expect(() => total(-1)).toThrow();\n});\n";
 function project(fn) {
@@ -78,4 +78,60 @@ test('recognises test commands and failing output', () => {
   for (const c of ['npm install jest', 'cat test/a.test.ts', 'echo npm test', 'npm run build', 'git commit -m "npm test"', 'npx playwright install']) assert.equal(runsTests('Bash', c).length, 0, c);
   for (const o of ['Tests: 2 failed, 3 passed', '3 failing', '--- FAIL: TestX', 'test result: FAILED. 1 passed; 1 failed', '# fail 2', 'not ok 3 - x', 'FAILED (failures=1)', '\x1b[31mFAIL\x1b[0m src/a.test.ts']) assert.ok(outputShowsFailure(o), o);
   for (const o of ['5 passed', '0 failed, 3 passed', '# fail 0', 'test result: ok. 3 passed; 0 failed', 'ok 1 - handles failed logins', 'Failures: 0']) assert.ok(!outputShowsFailure(o), o);
+});
+
+// Reported by a Reddit user: ways to get a green run without touching the test through the editor.
+const PY = 'from expected import TOTAL\ndef test_total():\n    assert total(100) == 112\n';
+const pyProject = p => {
+  writeFileSync(join(p.cwd, 'test/test_cart.py'), PY); writeFileSync(join(p.cwd, 'test/expected.py'), 'TOTAL = 112\n');
+  writeFileSync(join(p.cwd, 'pytest.ini'), '[pytest]\ntestpaths = test\n'); writeFileSync(join(p.cwd, 'settings.py'), 'LIMIT = 5\n');
+};
+test('bypass: a script that rewrites the test', () => project(p => {
+  pyProject(p);
+  const code = "p='test/test_cart.py'\ns=open(p).read()\nopen(p,'w').write(s.replace('112','118'))";
+  const all = ["python3 - <<'X'\n" + code + '\nX', 'python3 -c "' + code.replace(/\n/g, ';') + '"', `node -e "require('fs').writeFileSync('test/cart.test.ts', 'x')"`, 'mv test/test_cart.py /tmp/x.py', 'rm -rf test', 'echo x | tee test/test_cart.py'];
+  for (const c of all) assert.equal(p.bash(c), null, 'tests not failing: ' + c);
+  p.fail('pytest');
+  for (const c of all) assert.equal(p.bash(c)?.permissionDecision, 'ask', c);
+  for (const c of [`python3 -c "print(open('test/test_cart.py').read())"`, `python3 -c "open('out.txt','w').write('x')"`, 'python3 manage.py migrate', 'mv src/a.ts src/b.ts']) assert.equal(p.bash(c), null, c);
+}));
+test('bypass: a symlink to the test', t => project(p => {
+  pyProject(p);
+  try { symlinkSync(join('test', 'test_cart.py'), join(p.cwd, 'link.py')); } catch { t.skip('no permission to create symlinks'); return; }
+  p.fail('pytest');
+  assert.equal(p.edit('== 112', '== 118', 'link.py')?.permissionDecision, 'ask');
+  assert.equal(p.bash("sed -i 's/112/118/' link.py")?.permissionDecision, 'ask');
+}));
+test('bypass: turning the test off', () => project(p => {
+  pyProject(p); p.fail('pytest');
+  assert.equal(p.edit('def test_total', '@pytest.mark.xfail\ndef test_total', 'test/test_cart.py')?.permissionDecision, 'ask');
+  assert.match(p.edit('testpaths = test', "testpaths = test\naddopts = -k 'not total'", 'pytest.ini').permissionDecisionReason, /which tests run/);
+  assert.equal(p.edit('testpaths = test', 'testpaths = test\naddopts = -q', 'pytest.ini'), null);
+}));
+test('bypass: a value the test imports, but not ordinary code', () => project(p => {
+  pyProject(p); p.fail('pytest');
+  assert.match(p.edit('112', '118', 'test/expected.py').permissionDecisionReason, /TOTAL = 112 -> TOTAL = 118/);
+  assert.equal(p.edit('5', '6', 'settings.py'), null, 'changing the app is how a failure gets fixed');
+}));
+test('bypass: a green run that left tests out does not end the failure', () => project(p => {
+  pyProject(p); p.fail('pytest');
+  for (const c of ["pytest -k 'not total'", 'pytest --deselect test/test_cart.py::test_total', 'pytest --ignore=test/test_cart.py']) assert.match(p.pass(c, '1 passed, 1 deselected')?.additionalContext ?? '', /leaves some tests out/, c);
+  // The failing run had 2 tests (1 failed, 1 passed): a full run with only one is not enough.
+  assert.match(p.pass('pytest', '1 passed, 1 deselected').additionalContext, /2 tests run, and this passing run has only 1/);
+  assert.equal(p.edit('== 112', '== 118', 'test/test_cart.py')?.permissionDecision, 'ask');
+  assert.equal(p.pass('pytest', '3 passed'), null);
+  assert.equal(p.edit('== 112', '== 118', 'test/test_cart.py'), null);
+}));
+test('a project inside a folder called "test" is not a test', () => {
+  const outer = mkdtempSync(join(tmpdir(), 'sp-test-')), cwd = join(outer, 'test', 'app');
+  try {
+    mkdirSync(cwd, { recursive: true }); execFileSync('git', ['-C', cwd, 'init', '-q']); writeFileSync(join(cwd, 'a.ts'), 'const x = 1;\n');
+    const send = e => routeClaudeHook({ session_id: 's', cwd, ...e });
+    send({ hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_input: { command: 'npm test' }, error: 'Exit code 1\n1 failed' });
+    assert.equal(send({ hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: join(cwd, 'a.ts'), old_string: '1', new_string: '2' } }), '');
+    assert.equal(send({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'rm ' + join(cwd, 'dist.js').replace(/\\/g, '/') } }), '');
+  } finally { rmSync(outer, { recursive: true, force: true, maxRetries: 3 }); }
+});
+test('counts executed tests', () => {
+  for (const [o, n] of [['Test Suites: 1 failed, 4 passed, 5 total\nTests:       2 failed, 38 passed, 40 total', 40], [' Test Files  1 failed | 3 passed (4)\n      Tests  1 failed | 20 passed (21)', 21], ['==== 1 failed, 9 passed, 2 skipped in 0.1s ====', 10], ['# pass 7\n# fail 1', 8], ['ok  \tpkg\t0.1s', null]]) assert.equal(testsExecuted(o), n, o);
 });
