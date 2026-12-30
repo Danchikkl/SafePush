@@ -47,7 +47,21 @@ Normal work goes through without questions: installs, tests, `process.env`, `.en
 
 It does not catch everything. [Here is what still gets through](docs/known-gaps.md).
 
-**Measured on examples we did not write:** it interrupted 6 of 4,607 ordinary commands. In recorded agent sessions it stopped a harmful command in 28% of the harmful ones; [cc-safety-net](https://github.com/kenryu42/cc-safety-net) stopped 36% and interrupted harmless sessions more often (14% against 9%). [Full report, with everything we lost](benchmarks/independent-v1/REPORT.md).
+## How it compares
+
+Measured on examples that other people wrote and labelled:
+
+| | SafePush 0.3.0 | [cc-safety-net](https://github.com/kenryu42/cc-safety-net) 2.12.7 |
+|---|---|---|
+| Harmful agent sessions where it stopped a harmful command | 28% | **36%** |
+| Harmless agent sessions it interrupted | **9%** | 14% |
+| Ordinary commands it interrupted, of 4,607 | **6** | 39 |
+| Time per check | 0.08 s | 0.08 s |
+| Checks Supabase access rules | yes | no |
+
+**Worried about deleted files most of all? cc-safety-net catches more of that.** SafePush is for the other half: an agent that makes your app less secure while fixing something else. That part is not measured yet, because we found no public labelled data for it.
+
+[Full report](benchmarks/independent-v1/REPORT.md), including what we lost, our own mistakes and how to repeat it.
 
 ## Does this really happen?
 
