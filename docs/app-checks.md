@@ -28,6 +28,13 @@ Before an agent's `Write`, `Edit` or `MultiEdit` is applied, SafePush compares t
 
 Existing code never triggers it, only the change. Turn it off with `"guards": { "downgrade": false }` in `.safepush.json`.
 
+**Database access.** Each SQL statement is read on its own, in a migration file, in `psql`, in the terminal or through the Supabase MCP server. SafePush asks when one:
+- has a condition that is always true: `using (true)`, `(1=1)`, `(id = id)`, `… or true`, or a policy without `FOR`, which covers every action
+- lets everyone read a table about people or money (`users`, `orders`, `messages`, …)
+- grants writes to `anon` or `public` on a table without Row Level Security
+- makes a storage bucket public, unless its name says it holds images or other public files
+- drops a table in a migration without creating it again
+
 ## More Supabase checks
 
 | Rule | What it means |

@@ -104,7 +104,7 @@ An optional `.safepush.json` at the repository root, reviewed like any other con
   "mode": "balanced",
   "ignorePaths": ["test/fixtures/**"],
   "disabledRules": [],
-  "guards": { "prompt": true, "output": true, "sinks": true, "agentConfig": true }
+  "guards": { "prompt": true, "output": true, "sinks": true, "agentConfig": true, "downgrade": true, "deletes": true, "loss": true, "tests": true }
 }
 ```
 

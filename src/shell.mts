@@ -11,6 +11,8 @@ import { basename } from 'node:path';
 export interface ShellCommand {
   /** Command name without path or wrappers (sudo, env, time, xargs…); '' for a bare redirect. */
   name: string;
+  /** The command as written, with its folder. */
+  path?: string;
   args: string[];
   /** Files read with `<`. */
   inputs: string[];
@@ -67,7 +69,7 @@ export function parsePowerShell(text: string, depth = 0): ShellCommand[] | null 
   return parseShell(out, depth);
 }
 
-const WRAPPERS = new Set(['sudo', 'command', 'exec', 'time', 'nohup', 'nice', 'builtin', 'then', 'do', 'else', 'if', 'while', 'until', '!', '{', 'env', 'xargs']);
+const WRAPPERS = new Set(['sudo', 'command', 'exec', 'time', 'nohup', 'nice', 'builtin', 'then', 'do', 'else', 'if', 'while', 'until', '!', '{', 'env', 'xargs', 'timeout', 'gtimeout', 'stdbuf', 'setsid', 'busybox', 'toybox', 'ionice', 'doas', 'unbuffer', 'chronic']);
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'eval']);
 const MAX_DEPTH = 6;
 
@@ -76,7 +78,7 @@ export function parseShell(text: string, depth = 0): ShellCommand[] | null {
   const out: ShellCommand[] = [];
   let words: string[] = [], inputs: string[] = [], outputs: string[] = [], heredoc = '';
   let word = '', has = false, redirect: '' | '<' | '>' | '<<<' = '';
-  const pending: { end: string; strip: boolean }[] = [];
+  const pending: { end: string; strip: boolean; expands: boolean }[] = [];
   let failed = false;
 
   const nested = (inner: string, powershell = false) => {
@@ -155,7 +157,7 @@ export function parseShell(text: string, depth = 0): ShellCommand[] | null {
       if (text.startsWith('<<', i)) {
         const m = /^<<(-?)\s*(['"]?)([\w.-]+)\2/.exec(text.slice(i, i + 200));
         if (!m) return null;
-        pending.push({ end: m[3], strip: m[1] === '-' }); i += m[0].length; continue;
+        pending.push({ end: m[3], strip: m[1] === '-', expands: !m[2] }); i += m[0].length; continue;
       }
       if (text[i + 1] === '(') { // <(cmd)
         const end = closing(i + 2);
@@ -175,6 +177,11 @@ export function parseShell(text: string, depth = 0): ShellCommand[] | null {
           const line = text.slice(i, stop); i = stop + 1;
           if ((doc.strip ? line.trimStart() : line) === doc.end) break;
           heredoc += line + '\n';
+          // <<EOF without quotes runs $(…) inside the text.
+          if (doc.expands) for (const s of line.matchAll(/(?<!\\)\$\(([^()]*)\)|(?<!\\)`([^`]*)`/g)) {
+            const sub = parseShell(s[1] ?? s[2] ?? '', depth + 1);
+            if (sub) out.push(...sub);
+          }
         }
       }
       endCommand(); continue;
@@ -199,8 +206,9 @@ function normalise(words: string[], inputs: string[], outputs: string[], heredoc
     // Options of the wrapper itself: sudo -u root, xargs -n 1, xargs -I{}.
     while (words[i + 1]?.startsWith('-')) {
       const option = words[++i];
-      if (/^-(?:u|g|n|I|P|L|s|d|S|C)$/.test(option) && words[i + 1] !== undefined) i++;
+      if (/^-(?:u|g|n|I|P|L|s|d|S|C|k)$/.test(option) && words[i + 1] !== undefined) i++;
     }
+    if (/timeout$/.test(name) && /^[\d.]+[smhd]?$/.test(words[i + 1] ?? '')) i++;
   }
   // Only assignments (F=.env): keep them, a later command may use the variable.
   if (i >= words.length) return [{ name: '', args: words, inputs, outputs, viaXargs, heredoc }];
@@ -221,7 +229,7 @@ function normalise(words: string[], inputs: string[], outputs: string[], heredoc
   if (name === 'find' && exec >= 0) {
     return [{ name, args: args.slice(0, exec), inputs, outputs, viaXargs, heredoc }, { name: basename(args[exec + 1] ?? ''), args: args.slice(exec + 2), inputs: [], outputs: [], viaXargs: true, heredoc: '' }];
   }
-  return [{ name, args, inputs, outputs, viaXargs, heredoc }];
+  return [{ name, path: words[i], args, inputs, outputs, viaXargs, heredoc }];
 }
 
 const LOOKING = /^(?:|if|cd|test|\[|\[\[|\]|ls|dir|gci|gi|cat|gc|type|stat|file|wc|head|tail|grep|rg|jq|echo|printf|true|false|pwd|Test-Path|Get-ChildItem|Get-Item|Get-Content|Select-String|Resolve-Path|Write-Host|Write-Output|ConvertFrom-Json)$/i;
@@ -235,13 +243,21 @@ export function onlyLooks(tool: string, command: string): boolean {
 /* ------------------------------------------------------------------ secret files */
 
 const TEMPLATE = /\.(?:example|sample|template|dist)$/i;
+/** `.en*` or `.e?v`: a pattern that finds .env without spelling it. A bare `*` or `.*` is too general to count. */
+function globMeansEnv(word: string): boolean {
+  const last = word.split('/').pop() ?? '';
+  if (!/^\.[^*]*[*?[]/.test(last) || !/^\.(?:e|\?|\[)/i.test(last) || last.length > 40) return false;
+  const re = last.replace(/[.+^${}()|\\]/g, '\\$&').replaceAll('*', '.*').replaceAll('?', '.');
+  try { const glob = new RegExp('^' + re + '$'); return glob.test('.env') || glob.test('.env.local'); } catch { return false; }
+}
 /** True when a shell word or path names a likely secret file. process.env and .env.example do not count. */
 export function namesSecretFile(word: string): boolean {
   if (/^https?:\/\//i.test(word)) return false;
+  if (globMeansEnv(word)) return true;
   for (const m of word.matchAll(/(?<!\b(?:process|meta|Deno|Bun|globalThis))\.env(?![a-qs-z0-9]|r(?!c\b))(?:rc\b)?(?:\.[\w-]+)*/gi)) {
     if (!TEMPLATE.test(m[0])) return true;
   }
-  return /(?:^|[/\\:=@{,\s])(?:id_(?:rsa|ed25519|ecdsa|dsa)|\.npmrc|\.netrc|\.pypirc|credentials(?:\.json)?|secrets\.json|application_default_credentials\.json)$/i.test(word)
+  return /(?:^|[/\\:=@{,\s])(?:id_(?:rsa|ed25519|ecdsa|dsa)|\.credentials\.json|\.npmrc|\.netrc|\.pypirc|credentials(?:\.json)?|secrets\.json|application_default_credentials\.json)$/i.test(word)
     || /[^\s*]\.(?:pem|key|p12|pfx)$/i.test(word);
 }
 /** The same for inline code (node -e, python -c): only string literals can name a file. */
@@ -249,7 +265,7 @@ export function codeNamesSecretFile(code: string): boolean {
   return [...code.matchAll(/(['"`])((?:\\.|(?!\1).)*)\1/g)].some(m => namesSecretFile(m[2])) || /(?:^|\s)\.env\b/.test(code);
 }
 
-const READERS = /^(?:cat|bat|less|more|head|tail|cut|sort|uniq|wc|strings|base64|xxd|od|hexdump|source|\.|tar|zip|gzip|openssl|gpg|tee|diff|nl|tac|paste|Get-Content|gc|type|Import-Csv|ipcsv|Import-Clixml|Compress-Archive|Format-Hex|Get-FileHash)$/i;
+const READERS = /^(?:cat|bat|less|more|head|tail|cut|sort|uniq|wc|strings|base64|xxd|od|hexdump|source|\.|tar|zip|gzip|openssl|gpg|tee|diff|nl|tac|paste|Get-Content|gc|type|Import-Csv|ipcsv|Import-Clixml|Compress-Archive|Format-Hex|Get-FileHash|vi|vim|nvim|nano|view|ed|ex)$/i;
 /** Commands whose first plain argument is a pattern or program, not a file. */
 const PATTERN_FIRST = /^(?:e?grep|fgrep|rg|ag|ack|sed|awk|gawk|jq|yq|Select-String|sls|findstr)$/i;
 const COPIERS = /^(?:cp|mv|install|copy|move|Copy-Item|cpi|Move-Item|mi|xcopy|robocopy)$/i;
@@ -281,6 +297,12 @@ export function readsSecretFile(c: ShellCommand, all: ShellCommand[]): boolean {
   if (c.viaXargs && (READERS.test(c.name) || PATTERN_FIRST.test(c.name) || COPIERS.test(c.name))) {
     return all.some(x => !/^git$/.test(x.name) && x.args.some(namesSecretFile));
   }
+  // A link under another name hides the file; .env -> ../.env is ordinary setup.
+  if (c.name === 'ln') return plain.length > 1 && plain.slice(0, -1).some(namesSecretFile) && !namesSecretFile(plain[plain.length - 1]) && !plain[plain.length - 1].includes('$') && !/(?:^|\/)\.{0,2}\/?$/.test(plain[plain.length - 1]);
+  if (c.name === 'dd') return c.args.some(a => a.startsWith('if=') && namesSecretFile(a.slice(3)));
+  if (SHELLS.has(c.name) && c.name !== 'eval' && !c.args.some(a => /^-\w*c$/.test(a))) return c.args.some(namesSecretFile);
+  // perl -pe … .env and ruby -ne … .env print the file
+  if (/^(?:perl|ruby)$/.test(c.name) && c.args.some(a => /^-\w*[pn]\w*$/.test(a)) && plain.some(namesSecretFile)) return true;
   if (c.name === 'tee') return false; // writes its arguments
   if (READERS.test(c.name)) return c.args.some(namesSecretFile);
   if (PATTERN_FIRST.test(c.name)) {
@@ -299,3 +321,5 @@ export function readsSecretFile(c: ShellCommand, all: ShellCommand[]): boolean {
   }
   return false;
 }
+
+export const readsItsArguments = (c: ShellCommand) => READERS.test(c.name) || PATTERN_FIRST.test(c.name) || COPIERS.test(c.name);

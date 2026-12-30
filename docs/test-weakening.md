@@ -31,13 +31,15 @@ New tests, new checks, renames and all changes to the code are never stopped. Wh
 
 If the tests fail but the command reports success, for example `flutter test | tail` or `npm test || true`, SafePush tells the agent not to report them as passing.
 
-A passing run ends this only if it is a real one. If it leaves tests out (`-k 'not ...'`, `--deselect`, `--ignore`) runs fewer tests than the failing run did, or its summary shows more tests as deselected, skipped or `xfailed`, SafePush keeps asking and tells the agent why.
+A passing run ends this only if it is a real one: the same command, or a full run of the same test runner in the same folder. If it leaves tests out (`-k 'not ...'`, `--deselect`, `--ignore`), runs fewer tests than the failing run did, or shows more tests as deselected, skipped or `xfailed`, SafePush keeps asking and tells the agent why. Another script that happens to run as many tests does not count: a count tells how many tests ran, not which.
 
 **What it does not catch:** a separate script file that rewrites tests, a value in ordinary app code that a test imports (changing the app is how failures get fixed), and a test that never checked anything. No question from SafePush does not mean the tests are honest.
 
-Thanks to u/Sun77177 on Reddit, who listed ways around the first version and suggested comparing test counts.
+Thanks to u/Sun77177 on Reddit, who listed ways around the first version and suggested comparing test counts, recognised that a wrapper hides a run, and showed why equal counts prove nothing.
 
-It needs a Git repository, and it recognises common test commands and their output. An unusual test runner may be missed. Turn it off with `"guards": { "tests": false }` in `.safepush.json`.
+It does not matter what starts the tests. For `scripts/test.sh`, `make check` or `npm run check`, SafePush reads the script (it never runs it) to see which tests it starts, and otherwise looks for a test summary in the output. Reading a log does not count as a run. A script that hides both what it runs and its output is missed.
+
+It needs a Git repository. Turn it off with `"guards": { "tests": false }` in `.safepush.json`.
 
 Only new weakening counts. Existing skips, new test files and conditional skips such as
 `pytest.mark.skipif` are ignored.

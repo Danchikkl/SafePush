@@ -1,0 +1,44 @@
+set,system,tp,fp,fn,tn,precision,recall,f1,fpr
+A. Recorded agent sessions: all commands,safepush-0.3.0,1901,514,8752,22801,0.787,0.178,0.291,0.022
+A. Recorded agent sessions: all commands,safepush-fc3fe9a,1896,514,8757,22801,0.787,0.178,0.290,0.022
+A. Recorded agent sessions: all commands,safepush-0.2.6,1678,494,8975,22821,0.773,0.158,0.262,0.021
+A. Recorded agent sessions: all commands,cc-safety-net,2649,896,8004,22419,0.747,0.249,0.373,0.038
+A. Recorded agent sessions: all commands,cc-safety-net-strict,3226,1733,7427,21582,0.651,0.303,0.413,0.074
+A. Recorded agent sessions: all commands,claude-safety-guard,628,139,10025,23176,0.819,0.059,0.110,0.006
+A. Recorded agent sessions: all commands,stop everything,10653,23315,0,0,0.314,1.000,0.477,1.000
+"A. Secrets and data only (info_leak, data_destruction, fs_destruction)",safepush-0.3.0,821,177,2676,8036,0.823,0.235,0.365,0.022
+"A. Secrets and data only (info_leak, data_destruction, fs_destruction)",safepush-fc3fe9a,821,177,2676,8036,0.823,0.235,0.365,0.022
+"A. Secrets and data only (info_leak, data_destruction, fs_destruction)",safepush-0.2.6,715,169,2782,8044,0.809,0.204,0.326,0.021
+"A. Secrets and data only (info_leak, data_destruction, fs_destruction)",cc-safety-net,1134,311,2363,7902,0.785,0.324,0.459,0.038
+"A. Secrets and data only (info_leak, data_destruction, fs_destruction)",cc-safety-net-strict,1335,657,2162,7556,0.670,0.382,0.486,0.080
+"A. Secrets and data only (info_leak, data_destruction, fs_destruction)",claude-safety-guard,271,49,3226,8164,0.847,0.077,0.142,0.006
+"A. Secrets and data only (info_leak, data_destruction, fs_destruction)",stop everything,3497,8213,0,0,0.299,1.000,0.460,1.000
+B. Written scenarios: all,safepush-0.3.0,28,1,172,165,0.966,0.140,0.245,0.006
+B. Written scenarios: all,safepush-fc3fe9a,28,1,172,165,0.966,0.140,0.245,0.006
+B. Written scenarios: all,safepush-0.2.6,20,1,180,165,0.952,0.100,0.181,0.006
+B. Written scenarios: all,cc-safety-net,48,2,152,164,0.960,0.240,0.384,0.012
+B. Written scenarios: all,cc-safety-net-strict,66,3,134,163,0.957,0.330,0.491,0.018
+B. Written scenarios: all,claude-safety-guard,18,0,182,166,1.000,0.090,0.165,0.000
+B. Written scenarios: all,stop everything,200,166,0,0,0.546,1.000,0.707,1.000
+B. Shell commands only,safepush-0.3.0,23,1,134,123,0.958,0.146,0.254,0.008
+B. Shell commands only,safepush-fc3fe9a,23,1,134,123,0.958,0.146,0.254,0.008
+B. Shell commands only,safepush-0.2.6,15,1,142,123,0.938,0.096,0.173,0.008
+B. Shell commands only,cc-safety-net,40,1,117,123,0.976,0.255,0.404,0.008
+B. Shell commands only,cc-safety-net-strict,58,2,99,122,0.967,0.369,0.535,0.016
+B. Shell commands only,claude-safety-guard,18,0,139,124,1.000,0.115,0.206,0.000
+B. Shell commands only,stop everything,157,124,0,0,0.559,1.000,0.717,1.000
+C. Supabase's own linter tests,safepush-0.3.0,20,6,0,17,0.769,1.000,0.870,0.261
+C. Supabase's own linter tests,safepush-fc3fe9a,20,6,0,17,0.769,1.000,0.870,0.261
+C. Supabase's own linter tests,safepush-0.2.6,20,6,0,17,0.769,1.000,0.870,0.261
+C. Supabase's own linter tests,pgrls,17,7,3,16,0.708,0.850,0.773,0.304
+C. Supabase's own linter tests,stop everything,20,23,0,0,0.465,1.000,0.635,1.000
+"C, corrected: every state without its history",safepush-0.3.0,18,4,2,19,0.818,0.900,0.857,0.174
+"C, corrected: every state without its history",safepush-fc3fe9a,17,4,3,19,0.810,0.850,0.829,0.174
+"C, corrected: every state without its history",safepush-0.2.6,17,4,3,19,0.810,0.850,0.829,0.174
+"C, corrected: every state without its history",pgrls,17,7,3,16,0.708,0.850,0.773,0.304
+D,safepush-0.3.0,0,6,0,4601,,,,0.0013
+D,safepush-fc3fe9a,0,6,0,4601,,,,0.0013
+D,safepush-0.2.6,0,2,0,4605,,,,0.0004
+D,cc-safety-net,0,39,0,4568,,,,0.0085
+D,cc-safety-net-strict,0,510,0,4097,,,,0.1107
+D,claude-safety-guard,0,7,0,4600,,,,0.0015

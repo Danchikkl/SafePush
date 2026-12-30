@@ -3,7 +3,7 @@ import { existsSync, readdirSync, lstatSync, realpathSync } from 'node:fs';
 import { join, relative, resolve, isAbsolute, sep } from 'node:path';
 
 export function gitExec(root: string, args: string[], opts?: { encoding?: 'utf8' }): Buffer | string {
-  return execFileSync('git', ['-C', root, ...args], {
+  return execFileSync('git', ['-C', root, '-c', 'core.fsmonitor=false', ...args], {
     encoding: opts?.encoding ?? 'buffer',
     maxBuffer: 32 * 1024 * 1024,
     timeout: 20_000,

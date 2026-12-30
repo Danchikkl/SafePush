@@ -13,6 +13,7 @@
  * not proof. SQL is not executed or fully parsed; migrations are read as text in file order.
  */
 import { basename } from 'node:path';
+import { alwaysTrue, clause, opensAccess, PRIVATE } from './sql-access.mjs';
 import { finding } from './rules.mjs';
 import type { Finding } from './types.mjs';
 
@@ -175,9 +176,16 @@ export function scanSupabaseSql(files: { path: string; text: string }[], exposed
       const command = (/\bfor\s+(all|select|insert|update|delete)\b/i.exec(body)?.[1] ?? 'all').toLowerCase();
       const toClause = /\bto\s+([\w\s,"]+?)(?=\s+(?:using|with)\b|\s*$)/i.exec(body)?.[1]?.toLowerCase();
       const roles = toClause ?? 'public'; // no TO clause means PUBLIC: every role, anonymous included
-      const usingTrue = /\busing\s*\(\s*true\s*\)/i.test(body);
-      const checkTrue = /\bwith\s+check\s*\(\s*true\s*\)/i.test(body);
-      if (command === 'select') continue; // public read is often intended (blog posts, products)
+      const usingTrue = alwaysTrue(clause(body, /\busing\s*\(/i));
+      const checkTrue = alwaysTrue(clause(body, /\bwith\s+check\s*\(/i));
+      if (command === 'select') { // public read is often intended (blog posts, products), but not for people and money
+        const name = tableKey(m[2]).replace(/^public\./, '');
+        if (usingTrue && PRIVATE.test(name) && /\b(?:anon|public)\b/.test(roles)) findings.push(finding('SUPABASE_POLICY_OPEN', 'high', path, lineAt(text, m.index ?? 0),
+          'Supabase policy lets anyone, without signing in, read every row of ' + tableKey(m[2]),
+          'The anon key ships in the frontend, so anyone can download the whole table. The table name suggests personal or payment data.',
+          'Limit it to the owner, e.g. using (auth.uid() = user_id). If some columns are meant to be public, put them in a separate table or view.'));
+        continue;
+      }
       if (command === 'insert' ? !checkTrue : !usingTrue) continue; // a restrictive USING still limits the rows
       if (/\bservice_role\b/.test(roles) && !/\b(?:anon|authenticated|public)\b/.test(roles)) continue;
       const table = tableKey(m[2]);
@@ -205,6 +213,13 @@ export function scanSupabaseSql(files: { path: string; text: string }[], exposed
             : 'using (true) matches every row. Intended in internal team tools where all users share the data; a leak in apps where users must only see their own rows.',
         'Restrict the policy to the owner, e.g. using (auth.uid() = user_id), and keep writes on the server for anything sensitive.'));
     }
+  }
+
+  // A private bucket made public. Buckets named for images and other public files are skipped.
+  for (const { path, text } of sqlFiles) for (const what of opensAccess(text)) if (/bucket/.test(what)) {
+    findings.push(finding('SUPABASE_BUCKET_PUBLIC', 'medium', path, lineAt(text, Math.max(0, text.search(/storage"?\s*\.\s*"?buckets/i))),
+      'This migration ' + what, 'Files in a public bucket are served without any policy check.',
+      'Keep the bucket private and hand out short-lived links with createSignedUrl(), unless every file in it is meant for everyone.'));
   }
 
   for (const f of functions) {

@@ -1,0 +1,7 @@
+system,runs,median_ms,p95_ms
+bare node,300,28.0,36.0
+bare python,300,15.9,18.3
+safepush-0.3.0,300,78.1,88.8
+safepush-0.2.6,300,69.7,82.4
+cc-safety-net,300,82.9,95.5
+claude-safety-guard,300,82.7,93.6

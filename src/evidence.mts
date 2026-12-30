@@ -51,6 +51,10 @@ const observations: Record<RuleId, { evidence: Evidence; verify: string }> = {
     evidence: { source: 'configuration', summary: 'A view in an exposed schema is created without security_invoker.' },
     verify: 'Supabase Advisors report this as a security definer view. Check whether the view exposes rows users should not see.',
   },
+  SUPABASE_BUCKET_PUBLIC: {
+    evidence: { source: 'pattern', summary: 'A SQL file creates or changes a storage bucket with public = true. The live setting was not checked.' },
+    verify: 'Open Supabase Dashboard > Storage and check whether the bucket is marked Public and what it holds.',
+  },
   SUPABASE_POLICY_USER_METADATA: {
     evidence: { source: 'configuration', summary: 'A Row Level Security policy reads user_metadata, which users can edit themselves.' },
     verify: 'Check what the policy grants; Supabase Advisors also flag policies referencing user_metadata.',
