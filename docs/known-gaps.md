@@ -16,7 +16,13 @@ We attack SafePush ourselves and keep the cases in `test/red-team.test.mjs`. The
 - `curl -k`, deleting a local branch, resetting a local Supabase database
 
 **Not looked at yet**
-- removing a login check from a route, CORS opened to everyone without credentials, SQL or shell commands built from user input, secrets written to logs
+- CORS opened to everyone without credentials, SQL or shell commands built from user input, secrets written to logs
+
+**Access logic: only the obvious part**
+- SafePush asks when a known sign-in check disappears from a route, and when a new route uses the Supabase service role key with no sign of checking the caller. It cannot tell whether a check that is there is the right one: "signed in" is not "allowed to see this row".
+- it stays quiet when the route still answers 401 or 403 somewhere, or a new `require…`/`check…` call appears, even if that call checks something else
+- `insert … with check (true)` is not questioned while you work, because public forms need it. `safepush scan` lists it.
+- `grant … to anon` is questioned only when no migration turns on Row Level Security for that table. The live database may differ.
 
 **By design**
 - `.safepush.json` in a project can switch checks off. If you open a project you do not trust, read that file first.

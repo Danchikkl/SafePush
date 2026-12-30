@@ -327,7 +327,7 @@ export function scanBareRepo(repoDir: string, ref: RepoRef, depth: number, empty
 /* ------------------------------------------------------------------ disclosure draft */
 
 const CREDENTIAL_RULES = new Set(['KNOWN_SECRET', 'ENCODED_SECRET', 'AGENT_CONFIG_SECRET', 'TRACKED_ENV_FILE']);
-const DATA_ACCESS_RULES = new Set(['SUPABASE_RLS_DISABLED', 'SUPABASE_POLICY_OPEN', 'FIREBASE_RULES_OPEN', 'SUPABASE_DEFINER_EXPOSED', 'SUPABASE_VIEW_BYPASSES_RLS', 'SUPABASE_POLICY_USER_METADATA']);
+const DATA_ACCESS_RULES = new Set(['SUPABASE_BUCKET_PUBLIC', 'SUPABASE_RLS_DISABLED', 'SUPABASE_POLICY_OPEN', 'FIREBASE_RULES_OPEN', 'SUPABASE_DEFINER_EXPOSED', 'SUPABASE_VIEW_BYPASSES_RLS', 'SUPABASE_POLICY_USER_METADATA']);
 
 /** A private report for the repository owner: locations and steps, never values. */
 export function disclosureDraft(result: RemoteScanResult): { text: string; included: number; omitted: number } {
