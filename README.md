@@ -47,6 +47,8 @@ Normal work goes through without questions: installs, tests, `process.env`, `.en
 
 It does not catch everything. [Here is what still gets through](docs/known-gaps.md).
 
+**Measured on examples we did not write:** it interrupted 6 of 4,607 ordinary commands. In recorded agent sessions it stopped a harmful command in 28% of the harmful ones; [cc-safety-net](https://github.com/kenryu42/cc-safety-net) stopped 36% and interrupted harmless sessions more often (14% against 9%). [Full report, with everything we lost](benchmarks/independent-v1/REPORT.md).
+
 ## Does this really happen?
 
 We replayed 6,814 commits from 37 public Supabase projects. **13 projects had commits that made security weaker**, and in 4 of them a commit let anyone, even without signing in, change every row of a table.

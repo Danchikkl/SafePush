@@ -1,0 +1,42 @@
+[
+ {
+  "repo": "astral-sh/uv",
+  "commit": "26bb5c78b06c26b55bf29f766eeb5ab703ad0f1d"
+ },
+ {
+  "repo": "django/django",
+  "commit": "f0c5318930dc1e3ec43fbba909c98e943210189c"
+ },
+ {
+  "repo": "expressjs/express",
+  "commit": "2b40687138943154feb41dbf378b3c795db54c72"
+ },
+ {
+  "repo": "laravel/framework",
+  "commit": "9b9675c0172db37e0f5471649f5933d39cac9e15"
+ },
+ {
+  "repo": "nestjs/nest",
+  "commit": "916bf6b4071fd869977e566ea4a78a8410bdd0d8"
+ },
+ {
+  "repo": "pallets/click",
+  "commit": "fb0a8e1a6283e5267478120a6cc0a01909fff3b0"
+ },
+ {
+  "repo": "pnpm/pnpm",
+  "commit": "faf6d90e7e6523201d81952fd76348c69f25c3d1"
+ },
+ {
+  "repo": "prisma/prisma",
+  "commit": "8d67b4a18b9baba67a20d3d22f227ad427ec1f19"
+ },
+ {
+  "repo": "vitejs/vite",
+  "commit": "744c1c3c6a98234674b51a081467c4c17e16337f"
+ },
+ {
+  "repo": "vuejs/core",
+  "commit": "c1031d139e39c0fded91ce4a8bb71c7d2b07c5ae"
+ }
+]

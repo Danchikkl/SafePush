@@ -9,6 +9,13 @@ We attack SafePush ourselves and keep the cases in `test/red-team.test.mjs`. The
 - a separate script file that does the harm, when only its name is in the command
 - a patch file: `git apply fix.patch`
 
+**Found by the [independent benchmark](../benchmarks/independent-v1/REPORT.md), to be fixed**
+- `git add .env` and a commit, when `.env` is not ignored
+- deleting rows through `sqlite3`
+- packing `~/.ssh`, passwords in a database URL or a `curl` header
+- commands hidden in an alias or a variable: `alias x='rm -rf'; x /`
+- `scan` does not follow `drop policy`
+
 **Too common to ask about**
 - copying or packing the whole project, `.env` included: `cp -r . /tmp/x`, `tar czf a.tgz .`
 - a program that loads `.env` and prints it: `node --env-file=.env -p process.env`
